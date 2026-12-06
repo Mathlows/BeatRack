@@ -14,13 +14,14 @@ const char* description (int e)
         case Pan:       return "Auto-pan : la courbe place le son entre Min (gauche) et Max (droite).";
         case Width:     return "Largeur stéréo : 0 % = mono, 100 % = normal, 200 % = élargi.";
         case Stutter:   return "Beat repeat : au-dessus du milieu, la tranche (Slice) est capturée puis répétée. Roll ON : plus c'est haut, plus c'est court.";
-        case Scratch:   return "Scratch dessiné : la courbe = position dans le passé (bas = live, haut = Range en arrière). Monter vite = scratch arrière.";
-        case Turntable: return "Platine : la courbe = vitesse (haut = 1x, milieu = arrêt, bas = marche arrière). Presets : tape stop, spinback, baby, chirp...";
-        case Reverse:   return "Au-dessus du milieu : rejoue à l'envers la tranche (Slice) qui précède.";
+        case Scratch:   return "Scratch dessiné : la courbe = position dans le passé (bas = live, haut = Range en arrière). Max speed / Tone adoucissent, Level dose le volume du scratch.";
+        case Turntable: return "Platine : la courbe = vitesse (haut = 1x, milieu = arrêt, bas = marche arrière). Level ne touche que les passages ralentis / arrêtés.";
+        case Reverse:   return "Au-dessus du milieu : Sur place = le passage est joué à l'envers à sa place (2 s de latence, en tête de chaîne). CDJ = repart en arrière depuis ce point.";
         case Pitch:     return "Transposition entre Min et Max (demi-tons). Milieu = 0 st si Min / Max sont symétriques.";
         case Crush:     return "Bitcrusher + downsample : la courbe dose l'intensité.";
         case Echo:      return "Écho synchro en envoi : la queue continue après la courbe (echo out). Dry duck coupe le son sec pendant l'envoi.";
         case Reverb:    return "Reverb en envoi : la courbe dose l'envoi, la queue continue (reverb throw).";
+        case Trans:     return "Trans (DJM) : coupe le son en rythme sur la grille. La courbe choisit la valeur par paliers (bas = off, puis Long -> Short).";
         default:        return "";
     }
 }
@@ -41,7 +42,7 @@ void MidiMapOverlay::paint (juce::Graphics& g)
     g.setColour (col::textDim);
     g.drawFittedText (u8s ("Dans Ableton : sur une piste MIDI, \"MIDI To\" = la piste qui contient BeatRack, puis \"BeatRack\".\n"
                       "La note choisit l'effet, l'octave choisit le pattern. Avec Trigger = MIDI, l'effet ne joue que pendant la note.\n"
-                      "En mode Trig / Env, chaque note redémarre la courbe. Les notes sous C0 déclenchent l'effet sans changer de pattern."),
+                      "En mode Trig / Env, chaque note redémarre la courbe. Les notes sous C0 déclenchent l'effet sans changer de pattern. Trans : octave C8."),
                       r.removeFromTop (64), juce::Justification::topLeft, 3);
     r.removeFromTop (10);
 
@@ -63,7 +64,8 @@ void MidiMapOverlay::paint (juce::Graphics& g)
         g.drawText (effectInfo (e).name, row.removeFromLeft (firstW).withTrimmedLeft (8), juce::Justification::centredLeft);
         g.setColour (col::text);
         for (int p = 0; p < kNumPatterns; ++p)
-            g.drawText (juce::String (notes[e]) + juce::String (p), row.removeFromLeft (colW), juce::Justification::centred);
+            g.drawText (e == Trans ? noteName (kTransFirstNote + p) : juce::String (notes[e]) + juce::String (p),
+                        row.removeFromLeft (colW), juce::Justification::centred);
     }
     g.setColour (col::textDim);
     g.drawText ("(noms de notes d'Ableton : C3 = note 60)  -  clic pour fermer", r.removeFromTop (24), juce::Justification::centredLeft);
@@ -303,7 +305,7 @@ Curve BeatRackEditor::neutralCurve() const
     switch (effect)
     {
         case Pan: case Width: case Pitch: return Curve::flat (0.5f);
-        case Stutter: case Scratch: case Reverse: case Crush: case Echo: case Reverb: return Curve::flat (0.0f);
+        case Stutter: case Scratch: case Reverse: case Crush: case Echo: case Reverb: case Trans: return Curve::flat (0.0f);
         default: return Curve::flat (1.0f);
     }
 }
@@ -318,6 +320,7 @@ void BeatRackEditor::timerCallback()
     laneMain.setToggleState (lane == kLaneMain, juce::dontSendNotification);
     laneMix.setToggleState (lane == kLaneMix, juce::dontSendNotification);
     pasteBtn.setEnabled (clipboard.has_value());
+    if (proc.isLookaheadActive() != shownLatency) { shownLatency = proc.isLookaheadActive(); repaint(); }
 }
 
 //==============================================================================
@@ -336,6 +339,13 @@ void BeatRackEditor::paint (juce::Graphics& g)
     g.setColour (col::textDim);
     g.setFont (juce::FontOptions (12.5f));
     g.drawFittedText (u8s (description (effect)), h.withTrimmedRight (300), juce::Justification::centredLeft, 2);
+    if (proc.isLookaheadActive())
+    {
+        g.setColour (juce::Colour (effectInfo (Reverse).colour));
+        g.setFont (juce::FontOptions (11.5f));
+        g.drawText ("Latence " + juce::String (kLookaheadSeconds, 1) + " s (Reverse sur place)",
+                    headerArea.withTrimmedRight (250).removeFromRight (240), juce::Justification::centredRight);
+    }
 
     g.setColour (col::panel);
     g.fillRoundedRectangle (controlsArea.toFloat(), 8.0f);

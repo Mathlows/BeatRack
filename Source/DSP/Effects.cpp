@@ -265,27 +265,38 @@ private:
 
 //==============================================================================
 // Courbe = position de lecture dans le passé (0 = live, 1 = Range dans le passé). Dessiner = scratcher.
-// Une marche verticale dans la courbe = une coupe (saut avec fondu), pas un balayage.
+// - vitesse limitée à "Max speed" (au-delà ça part dans les aigus)
+// - lecture anti-repliement quand ça va vite + filtre "Tone" qui s'assombrit avec la vitesse (son de vinyle)
+// - une marche verticale dans la courbe = une coupe (saut avec fondu), pas un balayage
+// - "Level" ne s'applique que quand la lecture s'écarte du live
 class ScratchFx : public Effect
 {
 public:
-    ScratchFx (ParamReader p) : pRange (p.get ("range")) {}
+    ScratchFx (ParamReader p) : pRange (p.get ("range")), pMax (p.get ("maxspeed")), pTone (p.get ("tone")), pLevel (p.get ("level")) {}
     void prepare (double s) override
     {
         sr = s;
         hist.prepare (20.0, s);
         tap.setFade ((int) (s * 0.004));
         maxCoef = 1.0 - std::exp (-1.0 / (s * 0.004));
+        devRamp.setTime (s, 15.0);
         reset();
     }
-    void reset() override { hist.clear(); pos = 0.0; lastRaw = 0.0; jumping = false; tap.delay = 0.0; }
-    void block (double s) override { spb = s; range = divBeats (pRange) * spb; }
-    void idle (float l, float r) override { hist.push (l, r); pos = 0.0; lastRaw = 0.0; tap.delay = 0.0; jumping = false; }
+    void reset() override { hist.clear(); pos = 0.0; lastRaw = 0.0; jumping = false; tap.reset(); lp1[0] = lp1[1] = lp2[0] = lp2[1] = 0.0f; devRamp.v = 0; }
+    void block (double s) override
+    {
+        spb = s;
+        range = divBeats (pRange) * spb;
+        maxSpeed = pMax->load();
+        tone = pTone->load();
+        level = juce::Decibels::decibelsToGain (pLevel->load());
+    }
+    void idle (float l, float r) override { hist.push (l, r); pos = 0.0; lastRaw = 0.0; jumping = false; tap.reset(); devRamp.v = 0; }
     void process (float& l, float& r, const Mod& m) override
     {
         hist.push (l, r);
         const double raw = m.active ? (double) m.mainRaw * range : 0.0;
-        // Pente brute > ~200x la vitesse normale : c'est une marche, on attend la fin puis on saute.
+        // Pente brute énorme : c'est une marche, on attend la fin puis on saute.
         const bool steep = std::abs (raw - lastRaw) > juce::jmax (64.0, range / 150.0);
         lastRaw = raw;
         if (steep) jumping = true;
@@ -297,25 +308,48 @@ public:
         }
         if (! jumping)
         {
-            const double coef = juce::jmin ((double) m.smoothCoef, maxCoef);   // au moins 4 ms : arrondit les changements de sens
-            pos += (raw - pos) * coef;
-            const double inc = pos - tap.delay;
-            tap.advance (inc);
+            const double coef = juce::jmin ((double) m.smoothCoef, maxCoef);
+            double step = (raw - pos) * coef;
+            // vitesse = 1 - step, bornée à [-maxSpeed, +maxSpeed]
+            step = juce::jlimit (1.0 - maxSpeed, 1.0 + maxSpeed, step);
+            pos += step;
+            tap.advance (pos - tap.delay);
         }
         else
-        {
             tap.advance (1.0);   // pendant la marche (< 1 ms) : la tête reste immobile sur le disque
-        }
         tap.clamp (0.0, hist.maxDelay());
+
         float wl, wr;
-        tap.read (hist, wl, wr);
+        tap.readAA (hist, wl, wr);
+
+        // Tone : passe-bas 12 dB/oct, plus sombre quand la vitesse monte
+        const float sp = (float) std::abs (tap.speed());
+        if (--toneCounter <= 0)
+        {
+            toneCounter = 16;
+            const float fc = juce::jlimit (300.0f, (float) (sr * 0.45), tone / std::sqrt (juce::jmax (1.0f, sp)));
+            toneA = 1.0f - std::exp (-2.0f * kPi * fc / (float) sr);
+        }
+        lp1[0] += toneA * (wl - lp1[0]); lp2[0] += toneA * (lp1[0] - lp2[0]);
+        lp1[1] += toneA * (wr - lp1[1]); lp2[1] += toneA * (lp1[1] - lp2[1]);
+
+        // l'effet "s'entend" dès que la tête n'est plus collée au live
+        const float dev = devRamp.next (tap.delay > 2.0 || std::abs (tap.speed() - 1.0) > 0.01);
+        const float g = 1.0f + (level - 1.0f) * dev;
+        // le filtre Tone n'agit que pendant le scratch, pour ne pas colorer les passages sans effet
+        wl = (wl + (lp2[0] - wl) * dev) * g;
+        wr = (wr + (lp2[1] - wr) * dev) * g;
         blend (l, r, wl, wr, m.amount());
     }
 private:
-    std::atomic<float>* pRange;
+    std::atomic<float> *pRange, *pMax, *pTone, *pLevel;
     History hist;
     XfadeTap tap;
-    double range = 22050, pos = 0.0, lastRaw = 0.0, maxCoef = 0.005;
+    Ramp devRamp;
+    double range = 22050, pos = 0.0, lastRaw = 0.0, maxCoef = 0.005, maxSpeed = 3.0;
+    float tone = 9000.0f, level = 1.0f, toneA = 1.0f;
+    float lp1[2] {}, lp2[2] {};
+    int toneCounter = 0;
     bool jumping = false;
 };
 
@@ -324,7 +358,7 @@ private:
 class TurntableFx : public Effect
 {
 public:
-    TurntableFx (ParamReader p) : pRev (p.get ("revspeed")) {}
+    TurntableFx (ParamReader p) : pRev (p.get ("revspeed")), pLevel (p.get ("level")) {}
     void prepare (double s) override
     {
         sr = s;
@@ -332,73 +366,125 @@ public:
         tap.setFade ((int) (s * 0.008));
         dc.set (s, 15.0);
         dc2.set (s, 15.0);
+        devRamp.setTime (s, 15.0);
+        gCoef = (float) (1.0 - std::exp (-1.0 / (s * 0.002)));
     }
-    void reset() override { hist.clear(); tap.delay = 0; wasActive = false; }
-    void block (double s) override { spb = s; rev = pRev->load(); }
-    void idle (float l, float r) override { hist.push (l, r); tap.delay = 0; wasActive = false; }
+    void reset() override { hist.clear(); tap.reset(); wasActive = false; devRamp.v = 0; }
+    void block (double s) override { spb = s; rev = pRev->load(); level = juce::Decibels::decibelsToGain (pLevel->load()); }
+    void idle (float l, float r) override { hist.push (l, r); tap.reset(); wasActive = false; devRamp.v = 0; }
     void process (float& l, float& r, const Mod& m) override
     {
         hist.push (l, r);
-        if (m.active && (! wasActive || m.retrig || m.wrapped)) tap.jumpTo (0.0);
+        // Retour au live au début de chaque cycle / note : la courbe repart sans le retard du lissage,
+        // sinon la platine "redémarre" et garde un décalage sur les passages à vitesse normale.
+        const bool restart = m.active && (! wasActive || m.retrig || m.wrapped);
+        if (restart) { tap.jumpTo (0.0); cSm = m.mainRaw; }
         if (! m.active && wasActive) tap.jumpTo (0.0);
         wasActive = m.active;
 
-        const float c = m.main;
+        cSm += (m.mainRaw - cSm) * m.smoothCoef;
+        const float c = cSm;
         const float speed = m.active ? (c >= 0.5f ? (c - 0.5f) * 2.0f : -(0.5f - c) * 2.0f * rev) : 1.0f;
         tap.advance (1.0 - speed);
         tap.clamp (0.0, hist.maxDelay());
 
         float wl, wr;
-        tap.read (hist, wl, wr);
+        tap.readAA (hist, wl, wr);
         // à l'arrêt la tête lit toujours le même échantillon : on coupe le continu et on atténue
-        const float g = juce::jmin (1.0f, std::abs (speed) * 6.0f);
-        wl = dc.hp (wl) * g;
-        wr = dc2.hp (wr) * g;
+        float g = juce::jmin (1.0f, std::abs (speed) * 6.0f);
+        // Level : seulement quand la platine s'écarte de la lecture normale
+        const float dev = devRamp.next (tap.delay > 2.0 || std::abs (speed - 1.0f) > 0.01f);
+        g *= 1.0f + (level - 1.0f) * dev;
+        gSm += (g - gSm) * gCoef;   // pas de saut de volume au redémarrage du cycle
+        g = gSm;
+        // filtre anti-continu seulement pendant l'effet (sinon il toucherait les basses du son normal)
+        const float hl = dc.hp (wl), hr = dc2.hp (wr);
+        wl = (wl + (hl - wl) * dev) * g;
+        wr = (wr + (hr - wr) * dev) * g;
         blend (l, r, wl, wr, m.amount());
     }
 private:
-    std::atomic<float>* pRev;
+    std::atomic<float> *pRev, *pLevel;
     History hist;
     XfadeTap tap;
     OnePoleLP dc, dc2;
-    float rev = 2.0f;
+    Ramp devRamp;
+    float rev = 2.0f, level = 1.0f, cSm = 1.0f, gSm = 1.0f, gCoef = 0.01f;
     bool wasActive = false;
 };
 
 //==============================================================================
-// Joue à l'envers la tranche qui précède l'enclenchement.
+// Reverse "CDJ" (mode slip) : à l'enclenchement le son repart en arrière depuis ce point, à vitesse 1x.
+// Au relâchement on revient au live, là où la lecture serait arrivée.
+// (Le mode "Sur place" est géré par le processeur, avec anticipation.)
 class ReverseFx : public Effect
 {
 public:
-    ReverseFx (ParamReader p) : pSlice (p.get ("slice")) {}
-    void prepare (double s) override { sr = s; hist.prepare (20.0, s); eng.setTime (s, 2.0); reader.prepare (s); }
+    ReverseFx (ParamReader) {}
+    void prepare (double s) override { sr = s; hist.prepare (20.0, s); eng.setTime (s, 3.0); reader.prepare (s); }
     void reset() override { hist.clear(); engaged = false; eng.v = 0; reader.reset(); }
-    void block (double s) override { spb = s; sliceBeats = divBeats (pSlice); }
     void idle (float l, float r) override { hist.push (l, r); engaged = false; eng.v = 0; reader.reset(); }
     void process (float& l, float& r, const Mod& m) override
     {
         hist.push (l, r);
         const bool want = m.active && m.main > 0.5f;
-        const long long len = juce::jmax (64LL, (long long) std::llround (sliceBeats * spb));
-        if (want && (! engaged || m.retrig || m.wrapped)) { engaged = true; anchor = hist.totalWritten() - 1; k = 0; }
+        if (want && (! engaged || m.retrig)) { engaged = true; anchor = hist.totalWritten() - 1; k = 0; }
         if (! want) engaged = false;
         const float e = eng.next (engaged);
         if (e <= 0.0f) { reader.reset(); return; }
-        if (k >= len) { anchor = hist.totalWritten() - 1; k = 0; }
-
+        // on lit à reculons : le retard grandit de 2 échantillons par échantillon
+        if ((double) (2 * k) > hist.maxDelay() - 8.0) { anchor = hist.totalWritten() - 1; k = 0; }
         float wl, wr;
         reader.read (hist, anchor - k, -1, 1.0f, wl, wr);
         ++k;
         blend (l, r, wl, wr, e * m.amount());
     }
 private:
-    std::atomic<float>* pSlice;
     History hist;
     Ramp eng;
     DeclickReader reader;
     bool engaged = false;
     long long anchor = 0, k = 0;
-    double sliceBeats = 1.0;
+};
+
+//==============================================================================
+// Trans (façon DJM) : coupe le son en rythme, calé sur la grille du morceau.
+// La courbe choisit la valeur rythmique par paliers (bas = off, puis Long -> Short), comme les touches beat.
+class TransFx : public Effect
+{
+public:
+    TransFx (ParamReader p) : pLong (p.get ("long")), pShort (p.get ("short")), pDuty (p.get ("duty")), pDepth (p.get ("depth")) {}
+    void prepare (double s) override { sr = s; gate.setTime (s, 1.5); on.setTime (s, 3.0); }
+    void reset() override { gate.v = 1.0f; on.v = 0.0f; }
+    void block (double s) override
+    {
+        spb = s;
+        longBeats = divBeats (pLong);
+        shortBeats = juce::jmin (longBeats, divBeats (pShort));
+        steps = 1;
+        while (steps < 8 && longBeats / (double) (1 << steps) >= shortBeats * 0.999) ++steps;
+        duty = pDuty->load();
+        depth = pDepth->load();
+    }
+    void process (float& l, float& r, const Mod& m) override
+    {
+        const bool engaged = m.active && m.main >= kOff;
+        const float e = on.next (engaged);
+        if (e <= 0.0f) { gate.v = 1.0f; return; }
+        const int k = juce::jlimit (0, steps - 1, (int) ((m.main - kOff) / (1.0f - kOff) * (float) steps));
+        const double len = longBeats / (double) (1 << k);
+        const double ph = m.ppq / len - std::floor (m.ppq / len);
+        const float g = gate.next (ph < duty);
+        const float gain = 1.0f - depth * (1.0f - g);
+        blend (l, r, l * gain, r * gain, e * m.amount());
+    }
+    static constexpr float kOff = 0.1f;
+private:
+    std::atomic<float> *pLong, *pShort, *pDuty, *pDepth;
+    Ramp gate, on;
+    double longBeats = 1.0, shortBeats = 0.125;
+    int steps = 4;
+    float duty = 0.5f, depth = 1.0f;
 };
 
 //==============================================================================
@@ -576,6 +662,7 @@ std::unique_ptr<Effect> createEffect (int id, juce::AudioProcessorValueTreeState
         case Crush:     return std::make_unique<CrushFx> (p);
         case Echo:      return std::make_unique<EchoFx> (p);
         case Reverb:    return std::make_unique<ReverbFx> (p);
+        case Trans:     return std::make_unique<TransFx> (p);
         default:        jassertfalse; return nullptr;
     }
 }

@@ -78,6 +78,7 @@ private:
 };
 
 // Lecteur à deux têtes : un saut de position se fait en fondu enchaîné (pas de clic).
+// readAA() filtre l'aliasing quand la tête va vite (moyenne sur l'intervalle parcouru).
 class XfadeTap
 {
 public:
@@ -88,17 +89,51 @@ public:
     {
         oldDelay = delay;
         delay = newDelay;
+        prevDelay = newDelay;
         fade = fadeLen;
     }
-    void advance (double inc) { delay += inc; oldDelay += inc; }
+    void reset (double d = 0.0) { delay = prevDelay = oldDelay = d; fade = 0; }
+    void advance (double inc) { prevDelay = delay; delay += inc; oldDelay += inc; }
     void clamp (double lo, double hi)
     {
         delay = juce::jlimit (lo, hi, delay);
         oldDelay = juce::jlimit (lo, hi, oldDelay);
     }
+    // Vitesse de lecture du dernier pas (1 = normal, 0 = arrêt, < 0 = arrière)
+    double speed() const noexcept { return 1.0 - (delay - prevDelay); }
+
     inline void read (const History& h, float& a, float& b) noexcept
     {
         h.read (delay, a, b);
+        mixOld (h, a, b);
+    }
+
+    inline void readAA (const History& h, float& a, float& b) noexcept
+    {
+        const double s = speed();
+        const double as = std::abs (s);
+        if (as <= 1.25)
+            h.read (delay, a, b);
+        else
+        {
+            // N lectures réparties sur l'intervalle parcouru pendant cet échantillon = filtre anti-repliement
+            const int n = juce::jmin (24, (int) std::ceil (as * 1.5));
+            float sa = 0.0f, sb = 0.0f;
+            for (int j = 0; j < n; ++j)
+            {
+                float x, y;
+                h.read (delay + s * ((j + 0.5) / n), x, y);
+                sa += x; sb += y;
+            }
+            a = sa / (float) n;
+            b = sb / (float) n;
+        }
+        mixOld (h, a, b);
+    }
+
+private:
+    inline void mixOld (const History& h, float& a, float& b) noexcept
+    {
         if (fade > 0)
         {
             float oa, ob;
@@ -110,8 +145,7 @@ public:
         }
     }
 
-private:
-    double oldDelay = 0.0;
+    double oldDelay = 0.0, prevDelay = 0.0;
     int fade = 0, fadeLen = 256;
 };
 } // namespace br

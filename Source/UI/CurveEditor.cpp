@@ -224,6 +224,37 @@ void CurveEditor::paint (juce::Graphics& g)
         g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (c));
     }
 
+    // Trans : paliers (valeurs rythmiques)
+    if (effect == Trans && lane == kLaneMain)
+    {
+        const auto& divs = divisions();
+        const int il = (int) proc.apvts.getRawParameterValue (pid (Trans, "long"))->load();
+        const int is = (int) proc.apvts.getRawParameterValue (pid (Trans, "short"))->load();
+        const double lb = divs[(size_t) juce::jlimit (0, (int) divs.size() - 1, il)].beats;
+        const double sb = juce::jmin (lb, divs[(size_t) juce::jlimit (0, (int) divs.size() - 1, is)].beats);
+        int steps = 1;
+        while (steps < 8 && lb / (double) (1 << steps) >= sb * 0.999) ++steps;
+        const float off = 0.1f;
+        g.setFont (juce::FontOptions (11.0f));
+        for (int k = 0; k <= steps; ++k)
+        {
+            const float yv = off + (1.0f - off) * (float) k / (float) steps;
+            const float y = toScreen (0.0f, yv).y;
+            g.setColour (colour.withAlpha (0.25f));
+            g.drawHorizontalLine ((int) y, a.getX(), a.getRight());
+            if (k < steps)
+            {
+                const double beats = lb / (double) (1 << k);
+                juce::String name;
+                for (auto& d : divs) if (std::abs (d.beats - beats) < 1e-6) name = d.name;
+                if (name.isEmpty()) name = juce::String (beats, 3);
+                const float yMid = toScreen (0.0f, off + (1.0f - off) * ((float) k + 0.5f) / (float) steps).y;
+                g.setColour (colour.withAlpha (0.8f));
+                g.drawText (name, juce::Rectangle<float> (a.getRight() - 60.0f, yMid - 8.0f, 54.0f, 16.0f), juce::Justification::centredRight);
+            }
+        }
+    }
+
     // Légendes
     g.setFont (juce::FontOptions (11.5f));
     g.setColour (col::textDim);

@@ -70,6 +70,7 @@ private:
     juce::TooltipWindow tooltipWindow { this, 500 };
 
     int effect = 0, lane = kLaneMain;
+    bool shownLatency = false;
     std::optional<std::pair<Curve, Curve>> clipboard;
     juce::Rectangle<int> headerArea, controlsArea;
 

@@ -10,6 +10,9 @@ using namespace br;
 static int failures = 0;
 #define CHECK(cond, msg) do { if (! (cond)) { ++failures; std::cout << "  FAIL: " << msg << "\n"; } } while (0)
 
+struct FakePlayHead;
+static FakePlayHead* currentHead = nullptr;
+
 struct FakePlayHead : juce::AudioPlayHead
 {
     double bpm = 120.0, ppq = 0.0;
@@ -58,6 +61,7 @@ static juce::AudioBuffer<float> render (BeatRackProcessor& p, const juce::AudioB
                                         std::function<void (juce::MidiBuffer&, int start, int len)> midiGen = {})
 {
     FakePlayHead ph;
+    if (currentHead != nullptr) ph.playing = currentHead->playing;
     p.setPlayHead (&ph);
     p.prepareToPlay (sr, 512);
     juce::AudioBuffer<float> out (in);
@@ -251,6 +255,11 @@ static void testMidi (const juce::File& outDir)
         if (noteOff >= start && noteOff < start + len) m.addEvent (juce::MidiMessage::noteOff (1, 52), noteOff - start);
     });
     CHECK (p.getCurrentPattern (Stutter) == 2, "MIDI note selects pattern 3 (got " << p.getCurrentPattern (Stutter) + 1 << ")");
+    int fxId, pat;
+    noteToEffect (121, fxId, pat);
+    CHECK (fxId == Trans && pat == 1, "C#8 = Trans pattern 2");
+    noteToEffect (55, fxId, pat);
+    CHECK (fxId == Reverse && pat == 2, "G2 = Reverse pattern 3");
 
     // Avant la note : transparent. Pendant : différent.
     juce::AudioBuffer<float> a (2, noteOn - 1000), b (2, noteOn - 1000);
@@ -260,6 +269,128 @@ static void testMidi (const juce::File& outDir)
     for (int c = 0; c < 2; ++c) { c1.copyFrom (c, 0, out, c, noteOn + 20000, 20000); c2.copyFrom (c, 0, input, c, noteOn + 20000, 20000); }
     CHECK (rmsDiff (c1, c2) > 1e-3f, "MIDI gated effect active during the note");
     writeWav (out, sr, outDir.getChildFile ("20_midi_stutter.wav"));
+}
+
+static float sampleAt (const juce::AudioBuffer<float>& b, int i) { return b.getSample (0, i); }
+
+static void testNewFeatures (const juce::File& outDir)
+{
+    std::cout << "Reverse / Trans / Turntable level / playhead\n";
+    const double sr = 48000.0;
+    // signal "unique" : chirp lent, pour retrouver d'où vient chaque échantillon
+    juce::AudioBuffer<float> in (2, (int) (sr * 8.0));
+    for (int i = 0; i < in.getNumSamples(); ++i)
+    {
+        const double t = i / sr;
+        const float v = 0.4f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * (100.0 * t + 20.0 * t * t));
+        in.setSample (0, i, v); in.setSample (1, i, v);
+    }
+    const int LA = (int) std::round (sr * kLookaheadSeconds);
+
+    // Reverse sur place : preset "Last beat" -> le temps 4 de chaque mesure est joué à l'envers à sa place
+    {
+        BeatRackProcessor p;
+        setParam (p, pid (Reverse, "on"), 1.0f);
+        auto out = render (p, in, sr);
+        CHECK (p.getLatencySamples() == LA, "in-place reverse reports latency (" << p.getLatencySamples() << ")");
+        const int ts = (int) (sr * 1.5), te = (int) (sr * 2.0);   // 2e mesure... (mesure 1 = 0..2 s, temps 4 = 1.5..2 s)
+        // la frontière peut tomber quelques échantillons plus tard (interpolation de la table de courbe)
+        float err = 1.0f, errDry = 0.0f;
+        for (int off = 0; off <= 40; ++off)
+        {
+            float e = 0.0f;
+            for (int k = 1000; k < (te - ts) - 1000; k += 97)
+                e = juce::jmax (e, std::abs (sampleAt (out, ts + off + k + LA) - sampleAt (in, te - 1 - k)));
+            err = juce::jmin (err, e);
+        }
+        for (int k = 1000; k < (int) (sr * 1.4); k += 97)
+            errDry = juce::jmax (errDry, std::abs (sampleAt (out, k + LA) - sampleAt (in, k)));
+        CHECK (err < 1e-3f, "in-place reverse plays beat 4 backwards in place (err " << err << ")");
+        CHECK (errDry < 1e-4f, "outside the region the signal is just delayed (err " << errDry << ")");
+        writeWav (out, sr, outDir.getChildFile ("30_reverse_inplace.wav"));
+    }
+    // Reverse CDJ : pas de latence
+    {
+        BeatRackProcessor p;
+        setParam (p, pid (Reverse, "on"), 1.0f);
+        setParam (p, pid (Reverse, "revmode"), 1.0f);
+        auto out = render (p, in, sr);
+        CHECK (p.getLatencySamples() == 0, "CDJ reverse has no latency");
+        // point d'enclenchement retardé par le lissage de la courbe (Smooth 2 ms) : on cherche l'alignement
+        float err = 1.0f;
+        for (int t0 = (int) (sr * 1.5); t0 < (int) (sr * 1.5) + 200; ++t0)
+        {
+            float e = 0.0f;
+            for (int k = 1000; k < 20000; k += 97) e = juce::jmax (e, std::abs (sampleAt (out, t0 + k) - sampleAt (in, t0 - k)));
+            err = juce::jmin (err, e);
+        }
+        CHECK (err < 2e-3f, "CDJ reverse mirrors around the engage point (err " << err << ")");
+        writeWav (out, sr, outDir.getChildFile ("31_reverse_cdj.wav"));
+    }
+    // Trans : 1/8 (niveau 0.45), depth 100 % -> la 2e moitié de chaque croche est coupée
+    {
+        BeatRackProcessor p;
+        setParam (p, pid (Trans, "on"), 1.0f);
+        auto out = render (p, in, sr);
+        const int eighth = (int) (sr * 0.25);
+        double openE = 0, closedE = 0;
+        for (int c = 4; c < 20; ++c)
+            for (int k = 400; k < eighth / 2 - 400; ++k)
+            {
+                openE += std::pow (sampleAt (out, c * eighth + k), 2.0);
+                closedE += std::pow (sampleAt (out, c * eighth + eighth / 2 + k), 2.0);
+            }
+        CHECK (openE > 1.0 && closedE < 1e-6, "trans chops 1/8 (open " << openE << ", closed " << closedE << ")");
+        writeWav (out, sr, outDir.getChildFile ("32_trans.wav"));
+    }
+    // Turntable Level : -12 dB, tape stop -> 1re moitié intacte, 2e moitié atténuée
+    {
+        BeatRackProcessor p;
+        setParam (p, pid (Turntable, "on"), 1.0f);
+        setParam (p, pid (Turntable, "level"), -12.0f);
+        auto out = render (p, in, sr);
+        float err = 0.0f;
+        for (int k = (int) (sr * 2.05); k < (int) (sr * 2.95); ++k) err = juce::jmax (err, std::abs (sampleAt (out, k) - sampleAt (in, k)));
+        CHECK (err < 1e-3f, "turntable level leaves normal-speed parts untouched (err " << err << ")");
+        double eIn = 0, eOut = 0;
+        for (int k = (int) (sr * 3.1); k < (int) (sr * 3.5); ++k) { eIn += std::pow (sampleAt (in, k), 2.0); eOut += std::pow (sampleAt (out, k), 2.0); }
+        CHECK (eOut < eIn * 0.1, "turntable level attenuates the slowed-down part");
+    }
+    // Scratch : énergie au-dessus de 8 kHz quasi nulle (anti-repliement + tone + max speed)
+    {
+        BeatRackProcessor p;
+        setParam (p, pid (Scratch, "on"), 1.0f);
+        juce::AudioBuffer<float> sine (2, (int) (sr * 4.0));
+        for (int i = 0; i < sine.getNumSamples(); ++i)
+            for (int c = 0; c < 2; ++c) sine.setSample (c, i, 0.4f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1000.0 * i / sr));
+        auto out = render (p, sine, sr);
+        // énergie de la dérivée seconde, proxy des aigus
+        double hf = 0, tot = 0;
+        for (int i = 2; i < out.getNumSamples(); ++i)
+        {
+            const float d = out.getSample (0, i) - 2.0f * out.getSample (0, i - 1) + out.getSample (0, i - 2);
+            hf += d * d; tot += out.getSample (0, i) * out.getSample (0, i);
+        }
+        std::cout << "  scratch HF ratio " << juce::String (hf / tot, 5) << "\n";
+        CHECK (hf / tot < 0.05, "scratch is not harsh");
+        writeWav (out, sr, outDir.getChildFile ("33_scratch_sine.wav"));
+    }
+    // Lecture arrêtée : la courbe ne défile pas, pas de tête de lecture
+    {
+        BeatRackProcessor p;
+        setParam (p, pid (Volume, "on"), 1.0f);
+        FakePlayHead stopped; stopped.playing = false; stopped.ppq = 3.3;
+        p.setPlayHead (&stopped);
+        p.prepareToPlay (sr, 512);
+        juce::AudioBuffer<float> buf (2, 512);
+        juce::MidiBuffer midi;
+        p.processBlock (buf, midi);
+        const float ph1 = p.meters[Volume].phase.load();
+        for (int i = 0; i < 20; ++i) p.processBlock (buf, midi);
+        CHECK (std::abs (p.meters[Volume].phase.load() - ph1) < 1e-6f, "phase frozen when stopped");
+        CHECK (! p.meters[Volume].active.load(), "no playhead when stopped");
+        p.setPlayHead (nullptr);
+    }
 }
 
 static void testState()
@@ -304,7 +435,8 @@ static void screenshots (const juce::File& dir)
             o->setVisible (false);
         }
     auto* editor = dynamic_cast<BeatRackEditor*> (ed.get());
-    const int shots[][2] = { { Volume, 0 }, { Stutter, 0 }, { Turntable, 0 }, { Echo, 0 }, { Filter, 0 }, { Turntable, 1 } };
+    const int shots[][2] = { { Volume, 0 }, { Stutter, 0 }, { Turntable, 0 }, { Echo, 0 }, { Filter, 0 }, { Turntable, 1 },
+                             { Scratch, 0 }, { Reverse, 0 }, { Trans, 0 } };
     int n = 0;
     for (auto& s : shots)
     {
@@ -389,6 +521,7 @@ int main (int argc, char** argv)
     testState();
     testEffects (outDir);
     testMidi (outDir);
+    testNewFeatures (outDir);
     if (argc > 2 && juce::String (argv[2]) == "--screens") screenshots (outDir);
     if (argc > 3 && juce::String (argv[2]) == "--host") hostTest (juce::String (argv[3]), outDir);
 

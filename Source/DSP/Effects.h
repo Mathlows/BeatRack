@@ -16,6 +16,7 @@ struct Mod
     bool active = false;   // effet allumé ET (trigger Always OU note MIDI tenue)
     bool retrig = false;   // note MIDI reçue sur cet échantillon
     bool wrapped = false;  // la courbe vient de reboucler (début de cycle)
+    double ppq = 0.0;      // position dans le morceau (en noires) de cet échantillon
 
     float amount() const noexcept { return presence * mix * mixLane; }
 };

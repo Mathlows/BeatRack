@@ -3,16 +3,17 @@
 #include "Params.h"
 #include "CurveBank.h"
 #include "DSP/Effects.h"
+#include "DSP/History.h"
 #include <array>
 #include <atomic>
 
 namespace br
 {
-class BeatRackProcessor : public juce::AudioProcessor
+class BeatRackProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
     BeatRackProcessor();
-    ~BeatRackProcessor() override = default;
+    ~BeatRackProcessor() override { stopTimer(); }
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -58,6 +59,10 @@ public:
     // UI : effet / lane affichés (sauvegardés avec le projet)
     std::atomic<int> uiEffect { 0 };
 
+    // Reverse "sur place" : active la latence d'anticipation si besoin (thread UI / timer)
+    void updateLatencyState();
+    bool isLookaheadActive() const { return lookaheadOn.load(); }
+
 private:
     struct Runtime
     {
@@ -83,7 +88,25 @@ private:
     float presenceStep = 0.001f;
     float outSm = 1.0f;
 
-    void handleMidi (const juce::MidiMessage& m);
+    // --- Anticipation (Reverse sur place) ---
+    std::atomic<bool> lookaheadOn { false };
+    bool lastLookahead = false;
+    int laSamples = 88200;
+    History pre;                                   // entrée brute, en avance de laSamples
+    struct RevEvent { long long t; bool start; };
+    std::array<RevEvent, 512> revEvents {};
+    int revHead = 0, revCount = 0;
+    struct DelayedNote { long long t; int effect, pattern; bool on; };
+    std::array<DelayedNote, 1024> delayed {};
+    int delHead = 0, delCount = 0;
+    bool aheadGate = false, inRegion = false;
+    long long regTs = 0, regTe = 0;
+    float revPresence = 0.0f;
+    long long nextEventTime (long long ts) const;
+    void timerCallback() override { updateLatencyState(); }
+
+    void applyNote (int effect, int pattern, bool on);
+    void allNotesOff();
     static juce::uint64 encodeOrder (const std::array<int, NumEffects>& o);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatRackProcessor)

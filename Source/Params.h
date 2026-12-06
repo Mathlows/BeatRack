@@ -7,9 +7,11 @@ namespace br
 inline juce::String u8s (const char* s) { return juce::String::fromUTF8 (s); }
 
 // L'ordre des IDs = la note MIDI dans l'octave (C = Volume ... B = Reverb).
+// Trans (13e effet) est sur l'octave du haut : C8 = pattern 1 ... G8 = pattern 8.
 enum EffectId
 {
     Volume = 0, Filter, Pan, Width, Stutter, Scratch, Turntable, Reverse, Pitch, Crush, Echo, Reverb,
+    Trans,
     NumEffects
 };
 
@@ -20,6 +22,10 @@ constexpr int kLaneMix     = 1;
 
 enum LfoMode     { ModeSync = 0, ModeTrig, ModeEnv };
 enum TriggerMode { TrigAlways = 0, TrigMidi };
+enum ReverseMode { RevInPlace = 0, RevCdj };
+
+// Latence ajoutée par le Reverse "sur place" (anticipation) : longueur max d'un passage inversé.
+constexpr double kLookaheadSeconds = 2.0;
 
 struct EffectInfo
 {
@@ -48,4 +54,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
 // Notes MIDI : note % 12 = effet, (note - 24) / 12 = pattern (C0..C7 dans Ableton).
 constexpr int kFirstPatternNote = 24;
+constexpr int kTransFirstNote = 120;   // C8
+
+// Renvoie l'effet et le pattern (-1 = pas de changement) d'une note MIDI
+inline void noteToEffect (int note, int& effect, int& pattern)
+{
+    if (note >= kTransFirstNote) { effect = Trans; pattern = note - kTransFirstNote; return; }
+    effect = note % 12;
+    pattern = note >= kFirstPatternNote ? (note - kFirstPatternNote) / 12 : -1;
+    if (pattern >= kNumPatterns) pattern = -1;
+}
+juce::String noteName (int note);   // nom Ableton (C3 = 60)
 } // namespace br

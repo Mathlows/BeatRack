@@ -4,7 +4,7 @@ Multi-effet VST3 (+ AU sur Mac) pensé pour les **edits DJ** et les **acap out**
 Inspiré du principe de ShaperBox : chaque effet est piloté par sa propre courbe dessinée,
 avec un éditeur de courbes façon LFO de Serum.
 
-## Les 12 effets
+## Les 13 effets
 
 | Note | Effet | La courbe pilote… |
 |---|---|---|
@@ -13,13 +13,24 @@ avec un éditeur de courbes façon LFO de Serum.
 | D  | **Pan**       | la position stéréo (auto-pan, ping-pong) |
 | D# | **Width**     | la largeur stéréo (0 % mono → 200 % large) |
 | E  | **Stutter**   | l'enclenchement du beat repeat (au-dessus du milieu). *Roll* : plus c'est haut, plus la tranche est courte |
-| F  | **Scratch**   | la position de lecture dans le passé : dessiner = scratcher (bas = live, haut = *Range* en arrière) |
-| F# | **Turntable** | la vitesse de la platine (haut = 1x, milieu = arrêt, bas = marche arrière). Presets tape stop, tape start, spinback, brake, baby, chirp, transformer |
-| G  | **Reverse**   | l'enclenchement de la lecture à l'envers de la tranche précédente |
+| F  | **Scratch**   | la position de lecture dans le passé : dessiner = scratcher (bas = live, haut = *Range* en arrière). *Max speed* limite la vitesse, *Tone* adoucit le son, *Level* règle le volume du scratch |
+| F# | **Turntable** | la vitesse de la platine (haut = 1x, milieu = arrêt, bas = marche arrière). Presets tape stop, tape start, spinback, brake, baby, chirp, transformer. *Level* ne s'applique qu'aux passages ralentis ou arrêtés |
+| G  | **Reverse**   | au-dessus du milieu, lecture à l'envers. Type *Sur place* : le passage est joué à l'envers à sa place (voir plus bas). Type *CDJ* : le son repart en arrière depuis le point d'enclenchement, puis revient au live |
 | G# | **Pitch**     | la transposition entre Min et Max (demi-tons) |
 | A  | **Crush**     | l'intensité du bitcrush + downsample |
 | A# | **Echo**      | l'envoi dans un écho synchro (la queue continue : echo out). *Dry duck* coupe le son sec |
 | B  | **Reverb**    | l'envoi dans la reverb (la queue continue : reverb throw) |
+| C8…G8 | **Trans**  | coupe le son en rythme, façon DJM, calé sur la grille. La courbe choisit la valeur par paliers (bas = off, puis *Long* → *Short*). *Duty* = part ouverte, *Depth* = force de la coupe |
+
+### Reverse « Sur place » et latence
+
+Pour jouer un passage à l'envers *à sa place*, le plugin doit connaître la fin du passage à l'avance.
+En type *Sur place*, BeatRack annonce donc **2 s de latence**, qu'Ableton compense automatiquement.
+Cette latence n'existe que quand Reverse est allumé en type *Sur place*, et elle est indiquée en haut du plugin.
+
+- Dans ce mode, Reverse est toujours en tête de chaîne.
+- Un passage inversé dure au plus 2 s (1 mesure à 120 BPM). Un passage plus long est découpé.
+- Pour du live, utilise le type *CDJ* : il n'ajoute aucune latence.
 
 L'ordre de la chaîne se change en **glissant les onglets**. La LED de l'onglet allume / éteint l'effet.
 
@@ -37,6 +48,7 @@ L'ordre de la chaîne se change en **glissant les onglets**. La LED de l'onglet 
   - *Always* : toujours actif ;
   - *MIDI* : actif seulement pendant les notes MIDI de cet effet.
 - **Smooth** : lissage de la courbe (anti-clic).
+- La tête de lecture ne défile que quand Ableton joue (ou pendant une note MIDI en Trig / Env).
 - **Mix** : dosage dry/wet.
 
 ## Éditeur de courbes
@@ -55,7 +67,7 @@ L'ordre de la chaîne se change en **glissant les onglets**. La LED de l'onglet 
 
 La **note** choisit l'effet (C = Volume … B = Reverb, cf. tableau) et l'**octave** choisit le pattern :
 C0 = pattern 1 … C7 = pattern 8 (noms de notes d'Ableton, C3 = note 60).
-Les notes sous C0 relancent l'effet sans changer de pattern. Le bouton **MIDI map** du plugin affiche le tableau complet.
+Les notes sous C0 relancent l'effet sans changer de pattern. **Trans** est sur l'octave du haut : C8 = pattern 1 … G8 = pattern 8. Le bouton **MIDI map** du plugin affiche le tableau complet.
 
 Dans Ableton :
 

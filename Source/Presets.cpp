@@ -262,6 +262,16 @@ const std::vector<ShapePreset>& effectPresets (int e)
             sp ("Constant 30%", Curve::flat (0.3f)),
             sp ("Constant", Curve::flat (1.0f)),
         },
+        /* Trans (paliers avec Long 1/4, Short 1/32 : bas = off, puis 1/4, 1/8, 1/16, 1/32) */ {
+            sp ("1/8 tout le cycle", Curve::flat (0.45f)),
+            sp ("1/16 dernier temps", window (0.75f, 1.0f, 0.65f, 0.0f)),
+            sp ("Build 1/4 > 1/32", staircase ({ 0, 0, 0.2f, 0.2f, 0.45f, 0.45f, 0.65f, 0.9f })),
+            sp ("1/8 deuxieme moitie", window (0.5f, 1.0f, 0.45f, 0.0f)),
+            sp ("1/4 tout le cycle", Curve::flat (0.2f)),
+            sp ("1/16 tout le cycle", Curve::flat (0.65f)),
+            sp ("1/32 dernier 1/8", window (0.875f, 1.0f, 0.9f, 0.0f)),
+            sp ("Off", Curve::flat (0.0f)),
+        },
     };
     if (e < 0 || e >= NumEffects) return empty;
     return p[e];
