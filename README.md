@@ -1,0 +1,112 @@
+# BeatRack
+
+Multi-effet VST3 (+ AU sur Mac) pensé pour les **edits DJ** et les **acap out** dans Ableton.
+Inspiré du principe de ShaperBox : chaque effet est piloté par sa propre courbe dessinée,
+avec un éditeur de courbes façon LFO de Serum.
+
+## Les 12 effets
+
+| Note | Effet | La courbe pilote… |
+|---|---|---|
+| C  | **Volume**    | le gain (gate, trance gate, ducking, coupures) |
+| C# | **Filter**    | la fréquence de coupure LP / HP / BP, entre Cutoff min et max |
+| D  | **Pan**       | la position stéréo (auto-pan, ping-pong) |
+| D# | **Width**     | la largeur stéréo (0 % mono → 200 % large) |
+| E  | **Stutter**   | l'enclenchement du beat repeat (au-dessus du milieu). *Roll* : plus c'est haut, plus la tranche est courte |
+| F  | **Scratch**   | la position de lecture dans le passé : dessiner = scratcher (bas = live, haut = *Range* en arrière) |
+| F# | **Turntable** | la vitesse de la platine (haut = 1x, milieu = arrêt, bas = marche arrière). Presets tape stop, tape start, spinback, brake, baby, chirp, transformer |
+| G  | **Reverse**   | l'enclenchement de la lecture à l'envers de la tranche précédente |
+| G# | **Pitch**     | la transposition entre Min et Max (demi-tons) |
+| A  | **Crush**     | l'intensité du bitcrush + downsample |
+| A# | **Echo**      | l'envoi dans un écho synchro (la queue continue : echo out). *Dry duck* coupe le son sec |
+| B  | **Reverb**    | l'envoi dans la reverb (la queue continue : reverb throw) |
+
+L'ordre de la chaîne se change en **glissant les onglets**. La LED de l'onglet allume / éteint l'effet.
+
+## Commun à tous les effets
+
+- **8 patterns** par effet (boutons 1–8, copier / coller).
+- **Shape / Mix** : deux courbes par pattern. La courbe *Mix* (dry/wet) s'active avec *Mix lane*.
+  Les presets *Chirp* et *Transformer* de Turntable l'utilisent comme un crossfader.
+- **Rate** : longueur de la courbe, de 1/64 à 8 mesures, avec pointé et triolet (mesures en 4/4).
+- **Mode** (comme Serum) :
+  - *Sync* : calé sur la position du morceau ;
+  - *Trig* : redémarre à chaque note MIDI et boucle ;
+  - *Env* : une seule fois par note, puis reste sur la dernière valeur.
+- **Trigger** :
+  - *Always* : toujours actif ;
+  - *MIDI* : actif seulement pendant les notes MIDI de cet effet.
+- **Smooth** : lissage de la courbe (anti-clic).
+- **Mix** : dosage dry/wet.
+
+## Éditeur de courbes
+
+- **Points** :
+  - glisser = déplacer un point ;
+  - double-clic = ajouter ou supprimer ;
+  - clic droit = supprimer ;
+  - glisser la petite poignée ronde au milieu d'un segment = courbure (double-clic dessus = segment droit) ;
+  - **Alt** = sans grille.
+- **Step / Rampe / / Rampe \ / Triangle** : peindre case par case sur la grille.
+- **Grid** (1 à 64 cases), **Snap**, **Retourner**, **Inverser**, décalage **< >**, **Undo**, **Clear**.
+- **Shapes** : presets propres à l'effet, puis formes génériques (sinus, triangle, scie, carré, gates, duck…).
+
+## MIDI (jouer les effets depuis le piano roll)
+
+La **note** choisit l'effet (C = Volume … B = Reverb, cf. tableau) et l'**octave** choisit le pattern :
+C0 = pattern 1 … C7 = pattern 8 (noms de notes d'Ableton, C3 = note 60).
+Les notes sous C0 relancent l'effet sans changer de pattern. Le bouton **MIDI map** du plugin affiche le tableau complet.
+
+Dans Ableton :
+
+1. Mets BeatRack sur la piste audio (l'acapella ou le groupe).
+2. Crée une piste MIDI. Dans *MIDI To*, choisis la piste de BeatRack, puis « BeatRack ».
+3. Sur les effets à jouer au clavier, mets **Trigger = MIDI**, et **Mode = Trig** ou **Env** si la courbe doit repartir du début à chaque note.
+
+Exemple : Stutter en Trigger MIDI, Mode Trig, puis une note **E2** d'un temps = pattern 3 du stutter
+pendant exactement ce temps.
+
+## Installation
+
+Télécharge le zip de ta plateforme dans l'onglet **Actions** (dernier build vert → *Artifacts*)
+ou dans **Releases**, puis copie :
+
+- **Windows** : `BeatRack.vst3` dans `C:\Program Files\Common Files\VST3\`
+- **macOS** :
+  - `BeatRack.vst3` dans `~/Library/Audio/Plug-Ins/VST3/` ;
+  - `BeatRack.component` (AU) dans `~/Library/Audio/Plug-Ins/Components/` ;
+  - le plugin n'est pas notarisé : si macOS le bloque, lance
+    `xattr -cr ~/Library/Audio/Plug-Ins/VST3/BeatRack.vst3`.
+
+Puis dans Ableton : *Préférences → Plug-ins → Rescan*.
+
+## Compiler soi-même
+
+Prérequis : CMake ≥ 3.22 et un compilateur C++20 (Visual Studio 2022, Xcode, ou gcc/clang). JUCE est téléchargé automatiquement.
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target BeatRack_All
+```
+
+Tests hors-ligne (rendus WAV par effet, détection de clics, état, MIDI, chargement du VST3 comme un hôte) :
+
+```bash
+cmake -B build -DBEATRACK_TESTS=ON && cmake --build build
+./build/BeatRackTests_artefacts/Release/BeatRackTests test-output --host build/BeatRack_artefacts/Release/VST3/BeatRack.vst3
+```
+
+## Structure
+
+```
+Source/
+  Params.*          paramètres, liste des effets, divisions rythmiques
+  Curve.*           modèle de courbe (points + courbure, peinture, retournements)
+  Presets.*         formes et presets par effet
+  CurveBank.*       toutes les courbes, tables pré-calculées lues sans verrou par l'audio
+  DSP/Effects.*     les 12 effets
+  DSP/History.h     buffer circulaire + lecture interpolée (stutter, scratch, platine…)
+  PluginProcessor.* moteur : phase des courbes, MIDI, chaîne d'effets
+  UI/               éditeur (onglets, éditeur de courbe, contrôles)
+Tests/TestMain.cpp  banc de test hors-ligne
+```

@@ -1,0 +1,86 @@
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "../PluginProcessor.h"
+#include "CurveEditor.h"
+#include "EffectTabs.h"
+#include "Style.h"
+#include <optional>
+
+namespace br
+{
+class MidiMapOverlay : public juce::Component
+{
+public:
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override { setVisible (false); }
+};
+
+class BeatRackEditor : public juce::AudioProcessorEditor, private juce::Timer
+{
+public:
+    explicit BeatRackEditor (BeatRackProcessor&);
+    ~BeatRackEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+    // utilisé par les tests (captures d'écran)
+    void showEffect (int e, int l = kLaneMain) { selectEffect (e); setLane (l); }
+
+private:
+    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
+    using ComboAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+    using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
+
+    BeatRackProcessor& proc;
+    BeatRackLookAndFeel lnf;
+
+    EffectTabs tabs;
+    CurveEditor curve;
+
+    juce::TextButton laneMain { "Shape" }, laneMix { "Mix" };
+    juce::ToggleButton mixLaneToggle { "Mix lane" };
+    std::array<juce::TextButton, kNumPatterns> patternBtns;
+    juce::TextButton copyBtn { "Copy" }, pasteBtn { "Paste" };
+
+    std::array<juce::TextButton, 5> toolBtns;
+    juce::TextButton gridMinus { "-" }, gridPlus { "+" };
+    juce::Label gridLabel;
+    juce::ToggleButton snapBtn { "Snap" };
+    juce::TextButton shapesBtn { "Shapes" }, flipHBtn { "Retourner" }, flipVBtn { "Inverser" },
+                     shiftL { "<" }, shiftR { ">" }, undoBtn { "Undo" }, clearBtn { "Clear" };
+
+    juce::Slider outKnob;
+    juce::TextButton midiBtn { "MIDI map" };
+    std::unique_ptr<SliderAttachment> outAtt;
+    std::unique_ptr<ButtonAttachment> mixLaneAtt;
+
+    struct Control
+    {
+        std::unique_ptr<juce::Label> label;
+        std::unique_ptr<juce::Component> comp;
+        std::unique_ptr<SliderAttachment> sa;
+        std::unique_ptr<ComboAttachment> ca;
+        std::unique_ptr<ButtonAttachment> ba;
+        bool wide = false;
+    };
+    std::vector<Control> controls;
+
+    MidiMapOverlay overlay;
+    juce::TooltipWindow tooltipWindow { this, 500 };
+
+    int effect = 0, lane = kLaneMain;
+    std::optional<std::pair<Curve, Curve>> clipboard;
+    juce::Rectangle<int> headerArea, controlsArea;
+
+    void selectEffect (int e);
+    void setLane (int l);
+    void buildControls();
+    void addControl (const juce::String& paramId, const juce::String& label, ParamKind kind);
+    void showShapesMenu();
+    Curve neutralCurve() const;
+    void timerCallback() override;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatRackEditor)
+};
+} // namespace br

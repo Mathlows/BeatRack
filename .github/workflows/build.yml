@@ -1,0 +1,85 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dépendances
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+            libxext-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev xvfb ninja-build
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBEATRACK_TESTS=ON
+      - name: Build
+        run: cmake --build build
+      - name: Tests
+        run: |
+          xvfb-run -a ./build/BeatRackTests_artefacts/Release/BeatRackTests test-output \
+            --host "$PWD/build/BeatRack_artefacts/Release/VST3/BeatRack.vst3"
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Configure (macOS, universel Intel + Apple Silicon)
+        if: runner.os == 'macOS'
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config Release --target BeatRack_All --parallel 4
+
+      - name: Signature ad-hoc (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --deep --sign - build/BeatRack_artefacts/Release/VST3/BeatRack.vst3
+          codesign --force --deep --sign - build/BeatRack_artefacts/Release/AU/BeatRack.component
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp -R build/BeatRack_artefacts/Release/VST3/BeatRack.vst3 dist/
+          if [ -d build/BeatRack_artefacts/Release/AU ]; then cp -R build/BeatRack_artefacts/Release/AU/BeatRack.component dist/; fi
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z a ../BeatRack-${{ matrix.name }}.zip . ; else ditto -c -k . ../BeatRack-${{ matrix.name }}.zip ; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BeatRack-${{ matrix.name }}
+          path: BeatRack-${{ matrix.name }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build, test-linux ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*.zip
