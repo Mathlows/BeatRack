@@ -468,6 +468,9 @@ static void hostTest (const juce::String& path, const juce::File& outDir)
     std::cout << "  params: " << inst->getParameters().size() << ", accepts MIDI: " << (int) inst->acceptsMidi() << "\n";
     CHECK (inst->acceptsMidi(), "accepts MIDI");
 
+    // transport en lecture (sinon les courbes restent figées, comme dans Ableton à l'arrêt)
+    FakePlayHead ph;
+    inst->setPlayHead (&ph);
     inst->setPlayConfigDetails (2, 2, 48000.0, 512);
     inst->prepareToPlay (48000.0, 512);
     // allume le stutter + volume via les paramètres hôte
@@ -484,6 +487,7 @@ static void hostTest (const juce::String& path, const juce::File& outDir)
         juce::AudioBuffer<float> view (out.getArrayOfWritePointers(), 2, start, 512);
         midi.clear();
         if (start == 48000 * 2) midi.addEvent (juce::MidiMessage::noteOn (1, 40, (juce::uint8) 100), 10);
+        ph.ppq = start / 24000.0;
         inst->processBlock (view, midi);
     }
     float peak;
@@ -508,6 +512,7 @@ static void hostTest (const juce::String& path, const juce::File& outDir)
     }
     else CHECK (false, "no editor");
     inst->releaseResources();
+    inst->setPlayHead (nullptr);
 }
 
 int main (int argc, char** argv)
