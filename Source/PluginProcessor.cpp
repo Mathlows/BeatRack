@@ -7,33 +7,45 @@ BeatRackProcessor::BeatRackProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "BEATRACK", createLayout())
+      apvts (*this, nullptr, "BEATRACK", createLayout (slotTypes))
 {
-    for (int e = 0; e < NumEffects; ++e)
+    for (auto& t : slotTypes) t.store (kNoEffect);
+    for (int e = 0; e < kNumSlots; ++e)
     {
         auto& r = rt[(size_t) e];
-        r.on = apvts.getRawParameterValue (pid (e, "on"));
-        r.mix = apvts.getRawParameterValue (pid (e, "mix"));
-        r.rate = apvts.getRawParameterValue (pid (e, "rate"));
-        r.mode = apvts.getRawParameterValue (pid (e, "mode"));
-        r.trigger = apvts.getRawParameterValue (pid (e, "trigger"));
-        r.patternP = apvts.getRawParameterValue (pid (e, "pattern"));
-        r.smooth = apvts.getRawParameterValue (pid (e, "smooth"));
-        r.mixlane = apvts.getRawParameterValue (pid (e, "mixlane"));
-        fx[(size_t) e] = createEffect (e, apvts);
+        r.on = apvts.getRawParameterValue (slotPid (e, "on"));
+        r.mix = apvts.getRawParameterValue (slotPid (e, "mix"));
+        r.rate = apvts.getRawParameterValue (slotPid (e, "rate"));
+        r.mode = apvts.getRawParameterValue (slotPid (e, "mode"));
+        r.trigger = apvts.getRawParameterValue (slotPid (e, "trigger"));
+        r.patternP = apvts.getRawParameterValue (slotPid (e, "pattern"));
+        r.smooth = apvts.getRawParameterValue (slotPid (e, "smooth"));
+        r.mixlane = apvts.getRawParameterValue (slotPid (e, "mixlane"));
+        for (int k = 0; k < kNumGeneric; ++k) r.gen[(size_t) k] = apvts.getRawParameterValue (genericPid (e, k));
     }
     outGain = apvts.getRawParameterValue ("out");
 
-    std::array<int, NumEffects> o;
-    for (int i = 0; i < NumEffects; ++i) o[(size_t) i] = i;
+    std::array<int, kNumSlots> o;
+    for (int i = 0; i < kNumSlots; ++i) o[(size_t) i] = i;
     setOrder (o);
+    // Au départ : seulement un Volume (éteint, le plugin est transparent)
+    setSlotType (0, Volume);
     startTimerHz (10);
+}
+
+bool BeatRackProcessor::isInPlaceReverse (int s) const
+{
+    if (slotTypes[(size_t) s].load() != Reverse) return false;
+    return juce::roundToInt (specDefs (Reverse)[0].fromNorm (rt[(size_t) s].gen[0]->load())) == RevInPlace;
 }
 
 void BeatRackProcessor::updateLatencyState()
 {
-    const bool want = apvts.getRawParameterValue (pid (Reverse, "on"))->load() > 0.5f
-                   && (int) apvts.getRawParameterValue (pid (Reverse, "revmode"))->load() == RevInPlace;
+    int found = -1;
+    for (int s : visibleSlots())
+        if (isInPlaceReverse (s) && rt[(size_t) s].on->load() > 0.5f) { found = s; break; }
+    laSlot.store (found);
+    const bool want = found >= 0;
     if (want != lookaheadOn.load())
     {
         setLatencySamples (want ? laSamples : 0);
@@ -42,45 +54,229 @@ void BeatRackProcessor::updateLatencyState()
 }
 
 //==============================================================================
-juce::uint64 BeatRackProcessor::encodeOrder (const std::array<int, NumEffects>& o)
+juce::uint64 BeatRackProcessor::encodeOrder (const std::array<int, kNumSlots>& o)
 {
     juce::uint64 b = 0;
-    for (int i = 0; i < NumEffects; ++i) b |= ((juce::uint64) (o[(size_t) i] & 0xf)) << (4 * i);
+    for (int i = 0; i < kNumSlots; ++i) b |= ((juce::uint64) (o[(size_t) i] & 0xf)) << (4 * i);
     return b;
 }
 
-std::array<int, NumEffects> BeatRackProcessor::getOrder() const
+std::array<int, kNumSlots> BeatRackProcessor::getOrder() const
 {
-    std::array<int, NumEffects> o;
+    std::array<int, kNumSlots> o;
     const auto b = orderBits.load();
-    for (int i = 0; i < NumEffects; ++i) o[(size_t) i] = (int) ((b >> (4 * i)) & 0xf);
+    for (int i = 0; i < kNumSlots; ++i) o[(size_t) i] = (int) ((b >> (4 * i)) & 0xf);
     return o;
 }
 
-void BeatRackProcessor::setOrder (const std::array<int, NumEffects>& o)
+void BeatRackProcessor::setOrder (const std::array<int, kNumSlots>& o)
 {
-    // valide que c'est bien une permutation
-    std::array<bool, NumEffects> seen {};
+    std::array<bool, kNumSlots> seen {};
     for (auto v : o)
     {
-        if (v < 0 || v >= NumEffects || seen[(size_t) v]) return;
+        if (v < 0 || v >= kNumSlots || seen[(size_t) v]) return;
         seen[(size_t) v] = true;
     }
     orderBits.store (encodeOrder (o));
+    ++presetNames.version;
 }
 
-void BeatRackProcessor::moveEffect (int fromPos, int toPos)
+std::vector<int> BeatRackProcessor::visibleSlots() const
 {
-    auto o = getOrder();
-    fromPos = juce::jlimit (0, NumEffects - 1, fromPos);
-    toPos = juce::jlimit (0, NumEffects - 1, toPos);
+    std::vector<int> v;
+    for (int s : getOrder())
+        if (slotTypes[(size_t) s].load() >= 0) v.push_back (s);
+    return v;
+}
+
+juce::String BeatRackProcessor::slotName (int s) const
+{
+    const int t = getSlotType (s);
+    if (t < 0) return {};
+    int count = 0, index = 0;
+    for (int o : visibleSlots())
+        if (getSlotType (o) == t)
+        {
+            ++count;
+            if (o == s) index = count;
+        }
+    juce::String n = effectInfo (t).name;
+    return count > 1 ? n + " " + juce::String (index) : n;
+}
+
+// visible (dans l'ordre voulu) puis les slots vides
+static std::array<int, kNumSlots> orderFrom (const std::vector<int>& visible)
+{
+    std::array<int, kNumSlots> o {};
+    std::array<bool, kNumSlots> used {};
+    int i = 0;
+    for (int s : visible) if (! used[(size_t) s]) { o[(size_t) i++] = s; used[(size_t) s] = true; }
+    for (int s = 0; s < kNumSlots; ++s) if (! used[(size_t) s]) o[(size_t) i++] = s;
+    return o;
+}
+
+void BeatRackProcessor::moveSlot (int fromPos, int toPos)
+{
+    auto v = visibleSlots();
+    if (v.empty()) return;
+    fromPos = juce::jlimit (0, (int) v.size() - 1, fromPos);
+    toPos = juce::jlimit (0, (int) v.size() - 1, toPos);
     if (fromPos == toPos) return;
-    const int v = o[(size_t) fromPos];
-    std::vector<int> list (o.begin(), o.end());
-    list.erase (list.begin() + fromPos);
-    list.insert (list.begin() + toPos, v);
-    std::copy (list.begin(), list.end(), o.begin());
-    setOrder (o);
+    const int s = v[(size_t) fromPos];
+    v.erase (v.begin() + fromPos);
+    v.insert (v.begin() + toPos, s);
+    setOrder (orderFrom (v));
+}
+
+juce::String BeatRackProcessor::spid (int s, const juce::String& name) const
+{
+    if (isCommonParam (name)) return slotPid (s, name);
+    const int k = specIndex (getSlotType (s), name);
+    return k >= 0 ? genericPid (s, k) : juce::String();
+}
+
+float BeatRackProcessor::slotValue (int s, const juce::String& name) const
+{
+    if (isCommonParam (name)) return apvts.getRawParameterValue (slotPid (s, name))->load();
+    const int t = getSlotType (s);
+    const int k = specIndex (t, name);
+    if (k < 0) return 0.0f;
+    return specDefs (t)[(size_t) k].fromNorm (rt[(size_t) s].gen[(size_t) k]->load());
+}
+
+void BeatRackProcessor::setSlotValue (int s, const juce::String& name, float v)
+{
+    auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (spid (s, name)));
+    if (p == nullptr) return;
+    float norm;
+    if (isCommonParam (name)) norm = p->convertTo0to1 (v);
+    else
+    {
+        const int t = getSlotType (s);
+        norm = specDefs (t)[(size_t) specIndex (t, name)].toNorm (v);
+    }
+    p->beginChangeGesture();
+    p->setValueNotifyingHost (norm);
+    p->endChangeGesture();
+}
+
+void BeatRackProcessor::resetSlotParams (int s, int type, bool on)
+{
+    auto set = [] (juce::RangedAudioParameter* p, float norm) {
+        if (p == nullptr) return;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (norm);
+        p->endChangeGesture();
+    };
+    for (auto& n : commonParamNames())
+    {
+        auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (slotPid (s, n)));
+        set (p, n == "on" ? (on ? 1.0f : 0.0f) : p->getDefaultValue());
+    }
+    const auto& d = specDefs (juce::jmax (0, type));
+    for (int k = 0; k < kNumGeneric; ++k)
+        set (dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (genericPid (s, k))),
+             type >= 0 && k < (int) d.size() ? d[(size_t) k].toNorm (d[(size_t) k].def) : 0.0f);
+}
+
+void BeatRackProcessor::rebuildEffect (int s)
+{
+    const int t = slotTypes[(size_t) s].load();
+    std::unique_ptr<Effect> n;
+    if (t >= 0)
+    {
+        n = createEffect (t, s, apvts);
+        n->prepare (sr);
+        n->reset();
+    }
+    {
+        const juce::SpinLock::ScopedLockType lock (fxLock);
+        std::swap (fx[(size_t) s], n);
+        auto& r = rt[(size_t) s];
+        r.held = 0;
+        r.presence = 0.0f;
+        r.mainSm = 0.0f;
+        r.mixSm = 1.0f;
+        r.phase = 0.0;
+        r.lastPatternParam = -1;
+    }
+    // l'ancien effet est détruit ici, hors du verrou
+}
+
+void BeatRackProcessor::setSlotType (int s, int type)
+{
+    if (s < 0 || s >= kNumSlots) return;
+    slotTypes[(size_t) s].store (type);   // le thread audio ignore le slot tant que l'effet ne correspond pas
+    resetSlotParams (s, type, false);
+    curves.resetSlot (s, juce::jmax (0, type));
+    presetNames.fx[(size_t) s].clear();
+    rebuildEffect (s);
+    rt[(size_t) s].patternUi.store (0);
+    ++presetNames.version;
+}
+
+int BeatRackProcessor::addEffect (int type)
+{
+    if (type < 0 || type >= NumEffects) return -1;
+    int s = -1;
+    for (int i = 0; i < kNumSlots && s < 0; ++i)
+        if (slotTypes[(size_t) i].load() < 0) s = i;
+    if (s < 0) return -1;
+    setSlotType (s, type);
+    resetSlotParams (s, type, true);
+    auto v = visibleSlots();
+    v.erase (std::remove (v.begin(), v.end(), s), v.end());
+    v.push_back (s);
+    setOrder (orderFrom (v));
+    updateLatencyState();
+    return s;
+}
+
+int BeatRackProcessor::duplicateSlot (int src)
+{
+    const int type = getSlotType (src);
+    if (type < 0) return -1;
+    int d = -1;
+    for (int i = 0; i < kNumSlots && d < 0; ++i)
+        if (slotTypes[(size_t) i].load() < 0) d = i;
+    if (d < 0) return -1;
+    setSlotType (d, type);
+    std::vector<juce::String> ids;
+    for (auto& n : commonParamNames()) ids.push_back (n);
+    for (int k = 0; k < kNumGeneric; ++k) ids.push_back ("p" + juce::String (k + 1));
+    for (auto& n : ids)
+    {
+        auto* from = apvts.getParameter ("s" + juce::String (src + 1) + "_" + n);
+        auto* to = apvts.getParameter ("s" + juce::String (d + 1) + "_" + n);
+        if (from != nullptr && to != nullptr)
+        {
+            to->beginChangeGesture();
+            to->setValueNotifyingHost (from->getValue());
+            to->endChangeGesture();
+        }
+    }
+    curves.copySlot (src, d);
+    presetNames.fx[(size_t) d] = presetNames.fx[(size_t) src];
+    auto v = visibleSlots();
+    v.erase (std::remove (v.begin(), v.end(), d), v.end());
+    const auto it = std::find (v.begin(), v.end(), src);
+    v.insert (it == v.end() ? v.end() : it + 1, d);
+    setOrder (orderFrom (v));
+    syncPatternsFromParams();
+    updateLatencyState();
+    return d;
+}
+
+void BeatRackProcessor::removeSlot (int s)
+{
+    if (getSlotType (s) < 0 || visibleSlots().size() <= 1) return;
+    slotTypes[(size_t) s].store (kNoEffect);
+    resetSlotParams (s, kNoEffect, false);
+    curves.resetSlot (s, 0);
+    presetNames.fx[(size_t) s].clear();
+    rebuildEffect (s);
+    setOrder (orderFrom (visibleSlots()));
+    updateLatencyState();
 }
 
 void BeatRackProcessor::selectPattern (int e, int p)
@@ -88,7 +284,7 @@ void BeatRackProcessor::selectPattern (int e, int p)
     p = juce::jlimit (0, kNumPatterns - 1, p);
     rt[(size_t) e].patternRequest.store (p);
     rt[(size_t) e].patternUi.store (p);
-    if (auto* param = apvts.getParameter (pid (e, "pattern")))
+    if (auto* param = apvts.getParameter (slotPid (e, "pattern")))
         param->setValueNotifyingHost (param->convertTo0to1 ((float) (p + 1)));
 }
 
@@ -102,14 +298,14 @@ bool BeatRackProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
 
 void BeatRackProcessor::prepareToPlay (double sampleRate, int)
 {
+    {
+    const juce::SpinLock::ScopedLockType lock (fxLock);
     sr = sampleRate;
-    for (auto& f : fx) { f->prepare (sr); f->reset(); }
+    for (auto& f : fx) if (f != nullptr) { f->prepare (sr); f->reset(); }
     presenceStep = (float) (1.0 / (sr * 0.004));
     laSamples = (int) std::round (sr * kLookaheadSeconds);
     pre.prepare (kLookaheadSeconds + 0.5, sr);
     lastLookahead = ! lookaheadOn.load();   // force la remise à zéro au prochain bloc
-    if (lookaheadOn.load()) setLatencySamples (laSamples);
-    updateLatencyState();
     for (auto& r : rt)
     {
         r.held = 0;
@@ -117,6 +313,10 @@ void BeatRackProcessor::prepareToPlay (double sampleRate, int)
         r.mainSm = 0.0f;
         r.mixSm = 1.0f;
     }
+    scopeBin = -1;
+    }
+    if (lookaheadOn.load()) setLatencySamples (laSamples);
+    updateLatencyState();
 }
 
 void BeatRackProcessor::allNotesOff()
@@ -152,6 +352,7 @@ long long BeatRackProcessor::nextEventTime (long long ts) const
 void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    const juce::SpinLock::ScopedLockType lock (fxLock);   // le thread UI ne remplace un effet qu'entre deux blocs
     const int n = buffer.getNumSamples();
     const int numCh = juce::jmin (2, buffer.getNumChannels());
     for (int c = getTotalNumInputChannels(); c < buffer.getNumChannels(); ++c) buffer.clear (c, 0, n);
@@ -173,6 +374,19 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const double ppqStep = playing ? ppqPerSample : 0.0;
     internalPpq = ppq + n * ppqStep;
 
+    // --- Chaîne : slots visibles, dans l'ordre ------------------------------------
+    std::array<int, kNumSlots> vis {};
+    int nVis = 0;
+    std::array<bool, kNumSlots> ready {}, inPlace {};
+    for (int s : getOrder())
+    {
+        const int t = slotTypes[(size_t) s].load();
+        if (t < 0) continue;
+        ready[(size_t) s] = fx[(size_t) s] != nullptr && fx[(size_t) s]->type == t;
+        inPlace[(size_t) s] = isInPlaceReverse (s);
+        vis[(size_t) nVis++] = s;
+    }
+
     // --- Anticipation (Reverse sur place) ----------------------------------------
     const bool la = lookaheadOn.load();
     if (la != lastLookahead)
@@ -184,17 +398,17 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         revPresence = 0.0f;
         allNotesOff();
     }
+    int laS = la ? laSlot.load() : -1;
+    if (laS >= 0 && ! (ready[(size_t) laS] && inPlace[(size_t) laS])) laS = -1;
     const double laBeats = la ? laSamples / spb : 0.0;
-    const bool revInPlace = (int) apvts.getRawParameterValue (pid (Reverse, "revmode"))->load() == RevInPlace;
-    const float revMix = rt[(size_t) Reverse].mix->load();
+    const float revMix = laS >= 0 ? rt[(size_t) laS].mix->load() : 0.0f;
     const int revFade = juce::jmax (16, (int) (sr * 0.004));
 
     // --- Paramètres par bloc -----------------------------------------------------
-    const auto order = getOrder();
     struct BlockInfo { double inc, lenBeats; int mode; bool always, mixLane; float smoothCoef, mix; bool on; };
-    std::array<BlockInfo, NumEffects> bi;
+    std::array<BlockInfo, kNumSlots> bi;
     const auto& divs = divisions();
-    for (int e = 0; e < NumEffects; ++e)
+    for (int e = 0; e < kNumSlots; ++e)
     {
         auto& r = rt[(size_t) e];
         auto& b = bi[(size_t) e];
@@ -204,7 +418,7 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         b.always = (int) r.trigger->load() == TrigAlways;
         b.mixLane = r.mixlane->load() > 0.5f;
         b.mix = r.mix->load();
-        b.on = r.on->load() > 0.5f;
+        b.on = r.on->load() > 0.5f && ready[(size_t) e];
         const float ms = r.smooth->load();
         b.smoothCoef = ms <= 0.01f ? 1.0f : (float) (1.0 - std::exp (-1.0 / (sr * ms * 0.001)));
 
@@ -213,10 +427,10 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const int req = r.patternRequest.exchange (-1);
         if (req >= 0) r.pattern = req;
 
-        fx[(size_t) e]->block (spb);
+        if (ready[(size_t) e]) fx[(size_t) e]->block (spb);
     }
 
-    // Avance la phase d'un effet ; renvoie true si la courbe reboucle
+    // Avance la phase d'un slot ; renvoie true si la courbe reboucle
     auto advancePhase = [&] (Runtime& st, const BlockInfo& b, double ppqNow) {
         if (b.mode == ModeSync)
         {
@@ -236,12 +450,44 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         return false;
     };
 
+    // --- Oscilloscope du slot affiché ---------------------------------------------
+    const int uiS = uiSlot.load();
+    if (uiS != scopeSlotSeen)
+    {
+        scopeSlotSeen = uiS;
+        for (int i = 0; i < kScopeBins; ++i) { scope.in[(size_t) i].store (0.0f); scope.out[(size_t) i].store (0.0f); }
+        scopeBin = -1;
+        scope.slot.store (uiS);
+    }
+    bool scopeFed = false;
+    auto scopeFeed = [&] (double phase, float inPk, float outPk) {
+        const int bin = juce::jlimit (0, kScopeBins - 1, (int) (phase * kScopeBins));
+        if (bin != scopeBin)
+        {
+            if (scopeBin >= 0)
+            {
+                scope.in[(size_t) scopeBin].store (scopeIn);
+                scope.out[(size_t) scopeBin].store (scopeOut);
+                for (int k = scopeBin + 1; k < bin && bin - scopeBin < 16; ++k)   // cycle très court : on comble
+                {
+                    scope.in[(size_t) k].store (scopeIn);
+                    scope.out[(size_t) k].store (scopeOut);
+                }
+            }
+            scopeBin = bin;
+            scopeIn = scopeOut = 0.0f;
+        }
+        scopeIn = juce::jmax (scopeIn, inPk);
+        scopeOut = juce::jmax (scopeOut, outPk);
+        scopeFed = true;
+    };
+
     // --- Boucle échantillon ------------------------------------------------------
     float* L = buffer.getWritePointer (0);
     float* R = numCh > 1 ? buffer.getWritePointer (1) : nullptr;
     auto midiIt = midi.cbegin();
     const auto midiEnd = midi.cend();
-    std::array<bool, NumEffects> retrig {};
+    std::array<bool, kNumSlots> retrig {};
 
     const float outTarget = juce::Decibels::decibelsToGain (outGain->load());
 
@@ -256,10 +502,12 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             ++midiIt;
             if (msg.isAllNotesOff() || msg.isAllSoundOff()) { allNotesOff(); continue; }
             if (! (msg.isNoteOn() || msg.isNoteOff())) continue;
-            int e, p;
-            noteToEffect (msg.getNoteNumber(), e, p);
-            // en mode anticipation, tout est retardé sauf le Reverse qui a besoin de voir l'avenir
-            if (la && e != Reverse)
+            int pos, p;
+            noteToSlot (msg.getNoteNumber(), pos, p);
+            if (pos >= nVis) continue;
+            const int e = vis[(size_t) pos];
+            // en mode anticipation, tout est retardé sauf le Reverse sur place qui a besoin de voir l'avenir
+            if (la && e != laS)
             {
                 if (delCount < (int) delayed.size())
                     delayed[(size_t) ((delHead + delCount++) % (int) delayed.size())] = { rawIdx + laSamples, e, p, msg.isNoteOn() };
@@ -270,11 +518,11 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         while (delCount > 0 && delayed[(size_t) delHead].t <= rawIdx)
         {
             const auto& d = delayed[(size_t) delHead];
-            applyNote (d.effect, d.pattern, d.on);
+            applyNote (d.slot, d.pattern, d.on);
             delHead = (delHead + 1) % (int) delayed.size();
             --delCount;
         }
-        for (int e = 0; e < NumEffects; ++e)
+        for (int e = 0; e < kNumSlots; ++e)
             if (rt[(size_t) e].retrigPending) { retrig[(size_t) e] = true; rt[(size_t) e].retrigPending = false; }
 
         float l = L[i];
@@ -285,17 +533,21 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         if (la)
         {
             // 1) Reverse évalué "en avance" : on note les débuts / fins de passage à inverser
-            auto& st = rt[(size_t) Reverse];
-            const auto& b = bi[(size_t) Reverse];
-            const bool wrapped = advancePhase (st, b, ppqRaw);
-            const bool active = b.on && (b.always || st.held > 0);
-            const bool gate = active && curves.lookup (Reverse, kLaneMain, st.pattern, st.phase) > 0.5f;
-            const bool pushStart = gate && (! aheadGate || wrapped || retrig[(size_t) Reverse]);
+            bool gate = false, wrapped = false;
+            if (laS >= 0)
+            {
+                auto& st = rt[(size_t) laS];
+                const auto& b = bi[(size_t) laS];
+                wrapped = advancePhase (st, b, ppqRaw);
+                const bool active = b.on && (b.always || st.held > 0);
+                gate = active && curves.lookup (laS, kLaneMain, st.pattern, st.phase) > 0.5f;
+                revPresence = b.on ? juce::jmin (1.0f, revPresence + presenceStep) : juce::jmax (0.0f, revPresence - presenceStep);
+            }
+            const bool pushStart = gate && (! aheadGate || wrapped || (laS >= 0 && retrig[(size_t) laS]));
             const bool pushEnd = ! gate && aheadGate;
             if ((pushStart || pushEnd) && revCount < (int) revEvents.size())
                 revEvents[(size_t) ((revHead + revCount++) % (int) revEvents.size())] = { rawIdx, pushStart };
             aheadGate = gate;
-            revPresence = b.on ? juce::jmin (1.0f, revPresence + presenceStep) : juce::jmax (0.0f, revPresence - presenceStep);
 
             // 2) le signal traité est l'entrée retardée de laSamples
             pre.push (l, r);
@@ -327,23 +579,37 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 r = dr + (rr - dr) * w;
             }
             else { l = dl; r = dr; }
+
+            if (laS >= 0 && laS == uiS && (playing || rt[(size_t) laS].held > 0))
+            {
+                const auto& b = bi[(size_t) laS];
+                double ph = rt[(size_t) laS].phase;
+                if (b.mode == ModeSync) { ph = ppqNow / b.lenBeats; ph -= std::floor (ph); }
+                laPhase = ph;
+                scopeFeed (ph, juce::jmax (std::abs (dl), std::abs (dr)), juce::jmax (std::abs (l), std::abs (r)));
+            }
         }
 
-        for (int k = 0; k < NumEffects; ++k)
+        for (int k = 0; k < nVis; ++k)
         {
-            const int e = order[(size_t) k];
-            if (e == Reverse && (la || revInPlace)) continue;   // géré ci-dessus (ou en attente de la latence)
+            const int e = vis[(size_t) k];
+            if (! ready[(size_t) e]) continue;
+            if (inPlace[(size_t) e] && (e == laS || ! la)) continue;   // géré ci-dessus (ou en attente de la latence)
             auto& st = rt[(size_t) e];
             const auto& b = bi[(size_t) e];
+            auto* f = fx[(size_t) e].get();
 
             const bool wrapped = advancePhase (st, b, ppqNow);
             const bool gateOn = b.always || st.held > 0;
             const bool active = b.on && gateOn;
             st.presence = active ? juce::jmin (1.0f, st.presence + presenceStep) : juce::jmax (0.0f, st.presence - presenceStep);
+            const bool feed = e == uiS && (playing || st.held > 0);
+            const float inPk = feed ? juce::jmax (std::abs (l), std::abs (r)) : 0.0f;
 
             if (! b.on && st.presence <= 0.0f)
             {
-                fx[(size_t) e]->idle (l, r);
+                f->idle (l, r);
+                if (feed) scopeFeed (st.phase, inPk, inPk);
                 continue;
             }
 
@@ -365,7 +631,8 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             m.wrapped = wrapped;
             m.ppq = ppqNow;
             m.cycleBeats = b.lenBeats;
-            fx[(size_t) e]->process (l, r, m);
+            f->process (l, r, m);
+            if (feed) scopeFeed (st.phase, inPk, juce::jmax (std::abs (l), std::abs (r)));
         }
 
         outSm += (outTarget - outSm) * 0.002f;
@@ -376,22 +643,23 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         L[i] = l;
         if (R != nullptr) R[i] = r;
     }
+    if (scopeFed) ++scope.version;
 
     // --- Infos UI --------------------------------------------------------------
-    const double ppqEnd = internalPpq - laBeats;
-    for (int e = 0; e < NumEffects; ++e)
+    for (int e = 0; e < kNumSlots; ++e)
     {
         auto& st = rt[(size_t) e];
         const auto& b = bi[(size_t) e];
         double phase = st.phase;
-        if (e == Reverse && la && b.mode == ModeSync)   // affiché à la position qu'on entend
+        const bool isLa = e == laS;
+        if (isLa && b.mode == ModeSync)   // affiché à la position qu'on entend
         {
-            const double ph = ppqEnd / b.lenBeats;
+            const double ph = (internalPpq - laBeats) / b.lenBeats;
             phase = ph - std::floor (ph);
         }
-        const bool on = (e == Reverse && (la || revInPlace)) ? b.on : st.presence > 0.0f;
+        const bool on = (inPlace[(size_t) e] && (isLa || ! la)) ? b.on : st.presence > 0.0f;
         meters[(size_t) e].phase.store ((float) phase);
-        meters[(size_t) e].main.store (e == Reverse && la ? curves.lookup (Reverse, kLaneMain, st.pattern, phase) : st.mainSm);
+        meters[(size_t) e].main.store (isLa ? curves.lookup (e, kLaneMain, st.pattern, phase) : st.mainSm);
         meters[(size_t) e].mix.store (st.mixSm);
         meters[(size_t) e].active.store (on && (playing || st.held > 0));
         st.patternUi.store (st.pattern);
@@ -404,59 +672,164 @@ juce::ValueTree BeatRackProcessor::createStateTree()
     auto state = apvts.copyState();
     state.removeChild (state.getChildWithName ("CURVES"), nullptr);
     state.appendChild (curves.toValueTree(), nullptr);
-    juce::StringArray o;
-    for (auto v : getOrder()) o.add (effectInfo (v).key);
+    state.setProperty ("format", 2, nullptr);
+    juce::StringArray types, o;
+    for (int s = 0; s < kNumSlots; ++s)
+    {
+        const int t = getSlotType (s);
+        types.add (t >= 0 ? juce::String (effectInfo (t).key) : juce::String());
+    }
+    for (auto v : getOrder()) o.add (juce::String (v));
+    state.setProperty ("slots", types.joinIntoString (","), nullptr);
     state.setProperty ("order", o.joinIntoString (","), nullptr);
-    state.setProperty ("uiEffect", uiEffect.load(), nullptr);
+    state.setProperty ("uiSlot", uiSlot.load(), nullptr);
     state.setProperty ("globalPreset", presetNames.global, nullptr);
-    for (int e = 0; e < NumEffects; ++e)
-        state.setProperty (juce::String ("fxPreset_") + effectInfo (e).key, presetNames.fx[(size_t) e], nullptr);
+    for (int e = 0; e < kNumSlots; ++e)
+        state.setProperty ("fxPreset_" + juce::String (e + 1), presetNames.fx[(size_t) e], nullptr);
     return state;
+}
+
+// Ancien format (un onglet fixe par effet) -> slots : les effets allumés deviennent des slots, dans l'ordre de la chaîne.
+void BeatRackProcessor::migrateLegacyState (juce::ValueTree& state)
+{
+    auto oldValue = [&state] (const juce::String& id, bool& found) -> float {
+        for (auto c : state)
+            if (c.hasType ("PARAM") && c.getProperty ("id").toString() == id) { found = true; return (float) c.getProperty ("value"); }
+        found = false;
+        return 0.0f;
+    };
+
+    std::vector<int> order;
+    for (auto& k : juce::StringArray::fromTokens (state.getProperty ("order").toString(), ",", ""))
+    {
+        const int e = effectFromKey (k);
+        if (e >= 0 && std::find (order.begin(), order.end(), e) == order.end()) order.push_back (e);
+    }
+    for (int e = 0; e < NumEffects; ++e)
+        if (std::find (order.begin(), order.end(), e) == order.end()) order.push_back (e);
+
+    std::vector<int> types;
+    for (int e : order)
+    {
+        bool found;
+        if (oldValue (legacyPid (e, "on"), found) > 0.5f && (int) types.size() < kNumSlots) types.push_back (e);
+    }
+    const bool none = types.empty();
+    if (none) types.push_back (Volume);
+
+    juce::ValueTree ns (state.getType());
+    for (auto c : state)
+        if (c.hasType ("PARAM") && c.getProperty ("id").toString() == "out") ns.appendChild (c.createCopy(), nullptr);
+
+    juce::StringArray slotKeys;
+    for (int s = 0; s < kNumSlots; ++s)
+    {
+        if (s >= (int) types.size()) { slotKeys.add ({}); continue; }
+        const int t = types[(size_t) s];
+        slotKeys.add (effectInfo (t).key);
+        for (auto& name : commonParamNames())
+        {
+            bool found;
+            const float v = oldValue (legacyPid (t, name.toRawUTF8()), found);
+            if (found) ns.appendChild (juce::ValueTree ("PARAM", { { "id", slotPid (s, name) }, { "value", v } }), nullptr);
+        }
+        const auto& d = specDefs (t);
+        for (int k = 0; k < (int) d.size(); ++k)
+        {
+            bool found;
+            const float v = oldValue (legacyPid (t, d[(size_t) k].id), found);
+            ns.appendChild (juce::ValueTree ("PARAM", { { "id", genericPid (s, k) },
+                                                        { "value", d[(size_t) k].toNorm (found ? v : d[(size_t) k].def) } }), nullptr);
+        }
+        ns.setProperty ("fxPreset_" + juce::String (s + 1), state.getProperty (juce::String ("fxPreset_") + effectInfo (t).key, ""), nullptr);
+    }
+
+    // Courbes : "fx" -> "slot"
+    juce::ValueTree nc ("CURVES");
+    for (auto c : state.getChildWithName ("CURVES"))
+    {
+        const int t = effectFromKey (c.getProperty ("fx").toString());
+        const auto it = std::find (types.begin(), types.end(), t);
+        if (it == types.end()) continue;
+        auto cc = c.createCopy();
+        cc.removeProperty ("fx", nullptr);
+        cc.setProperty ("slot", (int) (it - types.begin()), nullptr);
+        nc.appendChild (cc, nullptr);
+    }
+    ns.appendChild (nc, nullptr);
+
+    const int oldUi = state.getProperty ("uiEffect", 0);
+    const auto uiIt = std::find (types.begin(), types.end(), oldUi);
+    ns.setProperty ("uiSlot", uiIt == types.end() ? 0 : (int) (uiIt - types.begin()), nullptr);
+    ns.setProperty ("globalPreset", state.getProperty ("globalPreset", ""), nullptr);
+    ns.setProperty ("slots", slotKeys.joinIntoString (","), nullptr);
+    ns.setProperty ("format", 2, nullptr);
+    state = ns;
 }
 
 void BeatRackProcessor::applyStateTree (const juce::ValueTree& source, bool restoreUi)
 {
     if (! source.hasType (apvts.state.getType())) return;
     auto state = source.createCopy();
+    if ((int) state.getProperty ("format", 1) < 2) migrateLegacyState (state);
 
+    // Types des slots
+    auto keys = juce::StringArray::fromTokens (state.getProperty ("slots").toString(), ",", "");
+    std::array<int, kNumSlots> types;
+    types.fill (kNoEffect);
+    for (int s = 0; s < kNumSlots && s < keys.size(); ++s) types[(size_t) s] = effectFromKey (keys[s]);
+    if (std::all_of (types.begin(), types.end(), [] (int t) { return t < 0; })) types[0] = Volume;
+    for (int s = 0; s < kNumSlots; ++s) slotTypes[(size_t) s].store (types[(size_t) s]);
+
+    // Courbes : défauts du type, puis celles du preset
+    for (int s = 0; s < kNumSlots; ++s) curves.resetSlot (s, juce::jmax (0, types[(size_t) s]));
     curves.fromValueTree (state.getChildWithName ("CURVES"));
 
-    // Ordre : effets connus dans l'ordre sauvé, puis ceux qui manquent (anciennes versions)
-    auto keys = juce::StringArray::fromTokens (state.getProperty ("order").toString(), ",", "");
+    // Ordre : slots visibles dans l'ordre sauvé, puis les autres
     std::vector<int> list;
-    for (auto& k : keys)
-        for (int e = 0; e < NumEffects; ++e)
-            if (k == effectInfo (e).key && std::find (list.begin(), list.end(), e) == list.end()) list.push_back (e);
-    for (int e = 0; e < NumEffects; ++e)
-        if (std::find (list.begin(), list.end(), e) == list.end()) list.push_back (e);
-    std::array<int, NumEffects> o {};
-    std::copy (list.begin(), list.end(), o.begin());
-    setOrder (o);
+    for (auto& k : juce::StringArray::fromTokens (state.getProperty ("order").toString(), ",", ""))
+    {
+        const int v = k.getIntValue();
+        if (k.containsOnly ("0123456789") && v >= 0 && v < kNumSlots && types[(size_t) v] >= 0
+            && std::find (list.begin(), list.end(), v) == list.end()) list.push_back (v);
+    }
+    for (int s = 0; s < kNumSlots; ++s)
+        if (types[(size_t) s] >= 0 && std::find (list.begin(), list.end(), s) == list.end()) list.push_back (s);
+    setOrder (orderFrom (list));
 
-    if (restoreUi) uiEffect = juce::jlimit (0, NumEffects - 1, (int) state.getProperty ("uiEffect", 0));
+    if (restoreUi) uiSlot = juce::jlimit (0, kNumSlots - 1, (int) state.getProperty ("uiSlot", 0));
     presetNames.global = state.getProperty ("globalPreset", "").toString();
-    for (int e = 0; e < NumEffects; ++e)
-        presetNames.fx[(size_t) e] = state.getProperty (juce::String ("fxPreset_") + effectInfo (e).key, "").toString();
+    for (int e = 0; e < kNumSlots; ++e)
+        presetNames.fx[(size_t) e] = state.getProperty ("fxPreset_" + juce::String (e + 1), "").toString();
 
     state.removeChild (state.getChildWithName ("CURVES"), nullptr);
-    // Les paramètres absents du preset reprennent leur valeur par défaut
+    // Les paramètres absents reprennent leur valeur par défaut (celle du type pour les paramètres génériques)
     for (auto* p : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
         {
             bool found = false;
             for (auto c : state)
                 if (c.hasType ("PARAM") && c.getProperty ("id").toString() == rp->paramID) { found = true; break; }
-            if (! found)
-                state.appendChild (juce::ValueTree ("PARAM", { { "id", rp->paramID },
-                                                               { "value", rp->convertFrom0to1 (rp->getDefaultValue()) } }), nullptr);
+            if (found) continue;
+            float v = rp->convertFrom0to1 (rp->getDefaultValue());
+            for (int s = 0; s < kNumSlots; ++s)
+                for (int k = 0; k < kNumGeneric; ++k)
+                    if (rp->paramID == genericPid (s, k))
+                    {
+                        const int t = types[(size_t) s];
+                        v = t >= 0 && k < (int) specDefs (t).size() ? specDefs (t)[(size_t) k].toNorm (specDefs (t)[(size_t) k].def) : 0.0f;
+                    }
+            state.appendChild (juce::ValueTree ("PARAM", { { "id", rp->paramID }, { "value", v } }), nullptr);
         }
     apvts.replaceState (state);
+    for (int s = 0; s < kNumSlots; ++s) rebuildEffect (s);
     syncPatternsFromParams();
+    updateLatencyState();
 }
 
 void BeatRackProcessor::syncPatternsFromParams()
 {
-    for (int e = 0; e < NumEffects; ++e)
+    for (int e = 0; e < kNumSlots; ++e)
     {
         const int p = juce::jlimit (0, kNumPatterns - 1, (int) rt[(size_t) e].patternP->load() - 1);
         rt[(size_t) e].patternRequest.store (p);
@@ -466,45 +839,44 @@ void BeatRackProcessor::syncPatternsFromParams()
 }
 
 //==============================================================================
-juce::ValueTree BeatRackProcessor::createEffectTree (int e)
+juce::ValueTree BeatRackProcessor::createEffectTree (int s)
 {
-    juce::ValueTree t ("BRFX");
-    t.setProperty ("version", 1, nullptr);
-    t.setProperty ("fx", effectInfo (e).key, nullptr);
-    const juce::String prefix = juce::String (effectInfo (e).key) + "_";
-    for (auto* p : getParameters())
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
-            if (rp->paramID.startsWith (prefix) && rp->paramID != prefix + "on")
-                t.appendChild (juce::ValueTree ("PARAM", { { "id", rp->paramID.substring (prefix.length()) },
-                                                           { "value", rp->convertFrom0to1 (rp->getValue()) } }), nullptr);
+    const int t = getSlotType (s);
+    juce::ValueTree tree ("BRFX");
+    tree.setProperty ("version", 2, nullptr);
+    tree.setProperty ("fx", effectInfo (juce::jmax (0, t)).key, nullptr);
+    for (auto& name : commonParamNames())
+        if (name != "on")
+            tree.appendChild (juce::ValueTree ("PARAM", { { "id", name }, { "value", slotValue (s, name) } }), nullptr);
+    for (auto& d : specDefs (juce::jmax (0, t)))
+        tree.appendChild (juce::ValueTree ("PARAM", { { "id", juce::String (d.id) }, { "value", slotValue (s, d.id) } }), nullptr);
     for (int l = 0; l < kNumLanes; ++l)
         for (int p = 0; p < kNumPatterns; ++p)
-            t.appendChild (juce::ValueTree ("C", { { "lane", l }, { "pattern", p }, { "pts", curves.get (e, l, p).toString() } }), nullptr);
-    return t;
+            tree.appendChild (juce::ValueTree ("C", { { "lane", l }, { "pattern", p }, { "pts", curves.get (s, l, p).toString() } }), nullptr);
+    return tree;
 }
 
-bool BeatRackProcessor::applyEffectTree (int e, const juce::ValueTree& t)
+bool BeatRackProcessor::applyEffectTree (int s, const juce::ValueTree& tree)
 {
-    if (! t.hasType ("BRFX") || t.getProperty ("fx").toString() != effectInfo (e).key) return false;
-    const juce::String prefix = juce::String (effectInfo (e).key) + "_";
-    for (auto* p : getParameters())
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
-            if (rp->paramID.startsWith (prefix) && rp->paramID != prefix + "on")
-            {
-                float v = rp->convertFrom0to1 (rp->getDefaultValue());
-                for (auto c : t)
-                    if (c.hasType ("PARAM") && prefix + c.getProperty ("id").toString() == rp->paramID)
-                        v = (float) c.getProperty ("value");
-                rp->beginChangeGesture();
-                rp->setValueNotifyingHost (rp->convertTo0to1 (v));
-                rp->endChangeGesture();
-            }
-    for (auto c : t)
+    const int t = getSlotType (s);
+    if (t < 0 || ! tree.hasType ("BRFX") || tree.getProperty ("fx").toString() != effectInfo (t).key) return false;
+    auto valueOf = [&tree] (const juce::String& id, float def) {
+        for (auto c : tree)
+            if (c.hasType ("PARAM") && c.getProperty ("id").toString() == id) return (float) c.getProperty ("value");
+        return def;
+    };
+    for (auto& name : commonParamNames())
+        if (name != "on")
+            if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (slotPid (s, name))))
+                setSlotValue (s, name, valueOf (name, p->convertFrom0to1 (p->getDefaultValue())));
+    for (auto& d : specDefs (t))
+        setSlotValue (s, d.id, valueOf (d.id, d.def));
+    for (auto c : tree)
         if (c.hasType ("C"))
         {
             const int l = c.getProperty ("lane"), p = c.getProperty ("pattern");
             if (l >= 0 && l < kNumLanes && p >= 0 && p < kNumPatterns)
-                curves.set (e, l, p, Curve::fromString (c.getProperty ("pts").toString()));
+                curves.set (s, l, p, Curve::fromString (c.getProperty ("pts").toString()));
         }
     syncPatternsFromParams();
     return true;

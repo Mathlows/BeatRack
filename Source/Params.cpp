@@ -27,6 +27,13 @@ juce::String noteName (int note)
 
 const EffectInfo& effectInfo (int id) { return kEffects[juce::jlimit (0, NumEffects - 1, id)]; }
 
+int effectFromKey (const juce::String& key)
+{
+    for (int e = 0; e < NumEffects; ++e)
+        if (key == kEffects[e].key) return e;
+    return -1;
+}
+
 const std::vector<Division>& divisions()
 {
     static const std::vector<Division> d = {
@@ -53,38 +60,120 @@ int divisionIndex (const char* name)
     return 3;
 }
 
-juce::String pid (int effect, const char* name)
+juce::String legacyPid (int effect, const char* name)
 {
     return juce::String (effectInfo (effect).key) + "_" + name;
 }
 
-const std::vector<SpecificParam>& specificParams (int e)
+juce::String slotPid (int slot, const juce::String& name) { return "s" + juce::String (slot + 1) + "_" + name; }
+juce::String genericPid (int slot, int k) { return "s" + juce::String (slot + 1) + "_p" + juce::String (k + 1); }
+
+const juce::StringArray& commonParamNames()
 {
-    static const std::vector<SpecificParam> p[NumEffects] = {
-        /* Volume    */ { { "min", "Min", ParamKind::Float }, { "max", "Max", ParamKind::Float } },
-        /* Filter    */ { { "type", "Type", ParamKind::Choice }, { "min", "Cutoff min", ParamKind::Float },
-                          { "max", "Cutoff max", ParamKind::Float }, { "reso", "Resonance", ParamKind::Float } },
-        /* Pan       */ { { "min", "Min", ParamKind::Float }, { "max", "Max", ParamKind::Float } },
-        /* Width     */ { { "min", "Min", ParamKind::Float }, { "max", "Max", ParamKind::Float } },
-        /* Stutter   */ { { "slice", "Slice", ParamKind::Choice }, { "roll", "Roll", ParamKind::Bool },
-                          { "gate", "Gate", ParamKind::Float }, { "decay", "Decay", ParamKind::Float } },
-        /* Scratch   */ { { "range", "Range", ParamKind::Choice }, { "maxspeed", "Max speed", ParamKind::Float },
-                          { "tone", "Tone", ParamKind::Float }, { "level", "Level", ParamKind::Float } },
-        /* Turntable */ { { "revspeed", "Rev speed", ParamKind::Float }, { "level", "Level", ParamKind::Float } },
-        /* Reverse   */ { { "revmode", "Type", ParamKind::Choice } },
-        /* Pitch     */ { { "min", "Min", ParamKind::Float }, { "max", "Max", ParamKind::Float } },
-        /* Crush     */ { { "bits", "Bits", ParamKind::Float }, { "down", "Downsample", ParamKind::Float } },
-        /* Echo      */ { { "time", "Time", ParamKind::Choice }, { "feedback", "Feedback", ParamKind::Float },
-                          { "pingpong", "Ping-pong", ParamKind::Bool }, { "tone", "Tone", ParamKind::Float },
-                          { "lowcut", "Low cut", ParamKind::Float }, { "duck", "Dry duck", ParamKind::Float } },
-        /* Reverb    */ { { "size", "Size", ParamKind::Float }, { "damp", "Damping", ParamKind::Float },
-                          { "width", "Width", ParamKind::Float }, { "lowcut", "Low cut", ParamKind::Float },
-                          { "duck", "Dry duck", ParamKind::Float } },
-        /* Trans     */ { { "long", "Long", ParamKind::Choice }, { "short", "Short", ParamKind::Choice },
-                          { "duty", "Duty", ParamKind::Float }, { "depth", "Depth", ParamKind::Float } },
-        /* Time      */ { { "rangesync", "Range = Rate", ParamKind::Bool }, { "range", "Range", ParamKind::Choice } },
-    };
-    return p[juce::jlimit (0, NumEffects - 1, e)];
+    static const juce::StringArray n { "on", "mix", "rate", "mode", "trigger", "pattern", "smooth", "mixlane" };
+    return n;
+}
+bool isCommonParam (const juce::String& name) { return commonParamNames().contains (name); }
+
+juce::String SpecDef::textFor (float v) const
+{
+    if (kind == ParamKind::Bool) return v > 0.5f ? "On" : "Off";
+    if (kind == ParamKind::Choice) return choices[juce::jlimit (0, choices.size() - 1, juce::roundToInt (v))];
+    return text ? text (v) : juce::String (v, 2);
+}
+
+float SpecDef::parse (const juce::String& s) const
+{
+    if (kind == ParamKind::Bool) return (s.trim().equalsIgnoreCase ("on") || s.getFloatValue() > 0.5f) ? 1.0f : 0.0f;
+    if (kind == ParamKind::Choice)
+    {
+        const int i = choices.indexOf (s.trim(), true);
+        return i >= 0 ? (float) i : (float) s.getIntValue();
+    }
+    auto t = s.trim();
+    float v = t.getFloatValue();
+    if (t.endsWithIgnoreCase ("khz")) v *= 1000.0f;
+    else if (t.endsWith ("%")) v *= 0.01f;
+    return range.snapToLegalValue (v);
+}
+
+namespace
+{
+using Txt = std::function<juce::String (float)>;
+Txt percent() { return [] (float v) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; }; }
+Txt hz() { return [] (float v) { return v >= 1000.0f ? juce::String (v / 1000.0f, 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz"; }; }
+Txt semis() { return [] (float v) { return juce::String (v, 1) + " st"; }; }
+Txt speedX() { return [] (float v) { return juce::String (v, 2) + "x"; }; }
+Txt db() { return [] (float v) { return (v > 0.0f ? "+" : "") + juce::String (v, 1) + " dB"; }; }
+
+juce::NormalisableRange<float> lin (float lo, float hi, float step = 0.0f) { return { lo, hi, step }; }
+juce::NormalisableRange<float> freqRange (float lo, float hi)
+{
+    juce::NormalisableRange<float> r (lo, hi);
+    r.setSkewForCentre (std::sqrt (lo * hi));
+    return r;
+}
+juce::NormalisableRange<float> steps (int n) { return { 0.0f, (float) juce::jmax (1, n - 1), 1.0f }; }
+
+SpecDef F (const char* id, const char* label, juce::NormalisableRange<float> r, float def, Txt t)
+{
+    return { id, label, ParamKind::Float, r, def, {}, std::move (t) };
+}
+SpecDef C (const char* id, const char* label, juce::StringArray choices, int def)
+{
+    return { id, label, ParamKind::Choice, steps (choices.size()), (float) def, choices, {} };
+}
+SpecDef B (const char* id, const char* label, bool def)
+{
+    return { id, label, ParamKind::Bool, steps (2), def ? 1.0f : 0.0f, {}, {} };
+}
+SpecDef D (const char* id, const char* label, const char* def) { return C (id, label, divisionNames(), divisionIndex (def)); }
+} // namespace
+
+const std::vector<SpecDef>& specDefs (int e)
+{
+    static const std::vector<std::vector<SpecDef>> all = [] {
+        std::vector<std::vector<SpecDef>> p ((size_t) NumEffects);
+        p[Volume]    = { F ("min", "Min", lin (0, 1), 0.0f, percent()), F ("max", "Max", lin (0, 1), 1.0f, percent()) };
+        p[Filter]    = { C ("type", "Type", { "Low pass", "High pass", "Band pass", "Notch", "LP 24", "HP 24",
+                                              "Comb +", "Comb -", "Flanger", "Phaser" }, 0),
+                         F ("min", "Cutoff min", freqRange (20, 20000), 200.0f, hz()),
+                         F ("max", "Cutoff max", freqRange (20, 20000), 20000.0f, hz()),
+                         F ("reso", "Reso / Fdbk", lin (0, 1), 0.2f, percent()) };
+        p[Pan]       = { F ("min", "Min", lin (-1, 1), -1.0f, percent()), F ("max", "Max", lin (-1, 1), 1.0f, percent()) };
+        p[Width]     = { F ("min", "Min", lin (0, 2), 0.0f, percent()), F ("max", "Max", lin (0, 2), 2.0f, percent()) };
+        p[Stutter]   = { D ("slice", "Slice", "1/16"), B ("roll", "Roll", false),
+                         F ("gate", "Gate", lin (0.05f, 1), 1.0f, percent()), F ("decay", "Decay", lin (0, 1), 0.0f, percent()) };
+        p[Scratch]   = { D ("range", "Range", "1/4"), F ("maxspeed", "Max speed", lin (1, 8, 0.01f), 3.0f, speedX()),
+                         F ("tone", "Tone", freqRange (1000, 20000), 9000.0f, hz()), F ("level", "Level", lin (-24, 6, 0.1f), 0.0f, db()) };
+        p[Turntable] = { F ("revspeed", "Rev speed", lin (0.5f, 4), 2.0f, speedX()), F ("level", "Level", lin (-24, 6, 0.1f), 0.0f, db()) };
+        p[Reverse]   = { C ("revmode", "Type", { "Sur place", "CDJ" }, 0) };
+        p[Pitch]     = { F ("min", "Min", lin (-24, 24, 0.01f), -12.0f, semis()), F ("max", "Max", lin (-24, 24, 0.01f), 12.0f, semis()) };
+        juce::NormalisableRange<float> down (1, 64, 0.1f, 0.5f);
+        p[Crush]     = { F ("bits", "Bits", lin (1, 16, 0.1f), 4.0f, [] (float v) { return juce::String (v, 1) + " bits"; }),
+                         F ("down", "Downsample", down, 12.0f, [] (float v) { return juce::String (v, 1) + "x"; }) };
+        p[Echo]      = { D ("time", "Time", "1/8D"), F ("feedback", "Feedback", lin (0, 0.98f), 0.55f, percent()),
+                         B ("pingpong", "Ping-pong", true), F ("tone", "Tone", freqRange (500, 20000), 7000.0f, hz()),
+                         F ("lowcut", "Low cut", freqRange (20, 2000), 150.0f, hz()), F ("duck", "Dry duck", lin (0, 1), 0.0f, percent()) };
+        p[Reverb]    = { F ("size", "Size", lin (0, 1), 0.8f, percent()), F ("damp", "Damping", lin (0, 1), 0.4f, percent()),
+                         F ("width", "Width", lin (0, 1), 1.0f, percent()), F ("lowcut", "Low cut", freqRange (20, 2000), 250.0f, hz()),
+                         F ("duck", "Dry duck", lin (0, 1), 0.0f, percent()) };
+        p[Trans]     = { D ("long", "Long", "1/4"), D ("short", "Short", "1/32"),
+                         F ("duty", "Duty", lin (0.05f, 0.95f), 0.5f, percent()), F ("depth", "Depth", lin (0, 1), 1.0f, percent()) };
+        p[Time]      = { B ("rangesync", "Range = Rate", true), D ("range", "Range", "1 bar") };
+        for (auto& v : p) jassert ((int) v.size() <= kNumGeneric);
+        return p;
+    }();
+    return all[(size_t) juce::jlimit (0, NumEffects - 1, e)];
+}
+
+int specIndex (int type, const juce::String& id)
+{
+    if (type < 0 || type >= NumEffects) return -1;
+    const auto& d = specDefs (type);
+    for (int i = 0; i < (int) d.size(); ++i)
+        if (id == d[(size_t) i].id) return i;
+    return -1;
 }
 
 namespace
@@ -94,40 +183,10 @@ using APC = juce::AudioParameterChoice;
 using APB = juce::AudioParameterBool;
 using API = juce::AudioParameterInt;
 using Attr = juce::AudioParameterFloatAttributes;
-
-juce::ParameterID P (int e, const char* n) { return { pid (e, n), 1 }; }
-juce::String nm (int e, const char* n) { return juce::String (effectInfo (e).name) + " " + n; }
-
-Attr percent()
-{
-    return Attr().withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; });
-}
-Attr hz()
-{
-    return Attr().withStringFromValueFunction ([] (float v, int) {
-        return v >= 1000.0f ? juce::String (v / 1000.0f, 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz"; });
-}
-Attr semis()
-{
-    return Attr().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1) + " st"; });
-}
-Attr speedX()
-{
-    return Attr().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 2) + "x"; });
-}
-Attr db()
-{
-    return Attr().withStringFromValueFunction ([] (float v, int) { return (v > 0.0f ? "+" : "") + juce::String (v, 1) + " dB"; });
-}
-juce::NormalisableRange<float> freqRange (float lo, float hi)
-{
-    juce::NormalisableRange<float> r (lo, hi);
-    r.setSkewForCentre (std::sqrt (lo * hi));
-    return r;
-}
+juce::ParameterID P (const juce::String& id) { return { id, 2 }; }
 } // namespace
 
-juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
+juce::AudioProcessorValueTreeState::ParameterLayout createLayout (const SlotTypes& types)
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     const auto divs = divisionNames();
@@ -135,94 +194,41 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     layout.add (std::make_unique<APF> (juce::ParameterID { "out", 1 }, "Output", juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f,
                                        Attr().withStringFromValueFunction ([] (float v, int) { return "Out " + juce::String (v, 1) + " dB"; })));
 
-    for (int e = 0; e < NumEffects; ++e)
+    for (int s = 0; s < kNumSlots; ++s)
     {
-        auto grp = std::make_unique<juce::AudioProcessorParameterGroup> (effectInfo (e).key, effectInfo (e).name, "|");
-        grp->addChild (std::make_unique<APB> (P (e, "on"), nm (e, "On"), false));
-        grp->addChild (std::make_unique<APF> (P (e, "mix"), nm (e, "Mix"), juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, percent()));
-        grp->addChild (std::make_unique<APC> (P (e, "rate"), nm (e, "Rate"), divs, divisionIndex ("1 bar")));
-        grp->addChild (std::make_unique<APC> (P (e, "mode"), nm (e, "Mode"), juce::StringArray { "Sync", "Trig", "Env" }, 0));
-        grp->addChild (std::make_unique<APC> (P (e, "trigger"), nm (e, "Trigger"), juce::StringArray { "Always", "MIDI" }, 0));
-        grp->addChild (std::make_unique<API> (P (e, "pattern"), nm (e, "Pattern"), 1, kNumPatterns, 1));
-        grp->addChild (std::make_unique<APF> (P (e, "smooth"), nm (e, "Smooth"), juce::NormalisableRange<float> (0.0f, 200.0f, 0.0f, 0.4f), 2.0f,
+        const juce::String n = juce::String (s + 1) + " ";
+        auto grp = std::make_unique<juce::AudioProcessorParameterGroup> ("slot" + juce::String (s + 1), "Slot " + juce::String (s + 1), "|");
+        grp->addChild (std::make_unique<APB> (P (slotPid (s, "on")), n + "On", false));
+        grp->addChild (std::make_unique<APF> (P (slotPid (s, "mix")), n + "Mix", juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f,
+                                              Attr().withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; })));
+        grp->addChild (std::make_unique<APC> (P (slotPid (s, "rate")), n + "Rate", divs, divisionIndex ("1 bar")));
+        grp->addChild (std::make_unique<APC> (P (slotPid (s, "mode")), n + "Mode", juce::StringArray { "Sync", "Trig", "Env" }, 0));
+        grp->addChild (std::make_unique<APC> (P (slotPid (s, "trigger")), n + "Trigger", juce::StringArray { "Always", "MIDI" }, 0));
+        grp->addChild (std::make_unique<API> (P (slotPid (s, "pattern")), n + "Pattern", 1, kNumPatterns, 1));
+        grp->addChild (std::make_unique<APF> (P (slotPid (s, "smooth")), n + "Smooth", juce::NormalisableRange<float> (0.0f, 200.0f, 0.0f, 0.4f), 2.0f,
                                               Attr().withStringFromValueFunction ([] (float v, int) { return juce::String (v, v < 10.0f ? 1 : 0) + " ms"; })));
-        grp->addChild (std::make_unique<APB> (P (e, "mixlane"), nm (e, "Mix lane"), false));
+        grp->addChild (std::make_unique<APB> (P (slotPid (s, "mixlane")), n + "Mix lane", false));
 
-        switch (e)
+        for (int k = 0; k < kNumGeneric; ++k)
         {
-            case Volume:
-                grp->addChild (std::make_unique<APF> (P (e, "min"), nm (e, "Min"), juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, percent()));
-                grp->addChild (std::make_unique<APF> (P (e, "max"), nm (e, "Max"), juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, percent()));
-                break;
-            case Filter:
-                grp->addChild (std::make_unique<APC> (P (e, "type"), nm (e, "Type"), juce::StringArray { "Low pass", "High pass", "Band pass" }, 0));
-                grp->addChild (std::make_unique<APF> (P (e, "min"), nm (e, "Cutoff min"), freqRange (20.0f, 20000.0f), 200.0f, hz()));
-                grp->addChild (std::make_unique<APF> (P (e, "max"), nm (e, "Cutoff max"), freqRange (20.0f, 20000.0f), 20000.0f, hz()));
-                grp->addChild (std::make_unique<APF> (P (e, "reso"), nm (e, "Resonance"), juce::NormalisableRange<float> (0.0f, 1.0f), 0.2f, percent()));
-                break;
-            case Pan:
-                grp->addChild (std::make_unique<APF> (P (e, "min"), nm (e, "Min"), juce::NormalisableRange<float> (-1.0f, 1.0f), -1.0f, percent()));
-                grp->addChild (std::make_unique<APF> (P (e, "max"), nm (e, "Max"), juce::NormalisableRange<float> (-1.0f, 1.0f), 1.0f, percent()));
-                break;
-            case Width:
-                grp->addChild (std::make_unique<APF> (P (e, "min"), nm (e, "Min"), juce::NormalisableRange<float> (0.0f, 2.0f), 0.0f, percent()));
-                grp->addChild (std::make_unique<APF> (P (e, "max"), nm (e, "Max"), juce::NormalisableRange<float> (0.0f, 2.0f), 2.0f, percent()));
-                break;
-            case Stutter:
-                grp->addChild (std::make_unique<APC> (P (e, "slice"), nm (e, "Slice"), divs, divisionIndex ("1/16")));
-                grp->addChild (std::make_unique<APB> (P (e, "roll"), nm (e, "Roll"), false));
-                grp->addChild (std::make_unique<APF> (P (e, "gate"), nm (e, "Gate"), juce::NormalisableRange<float> (0.05f, 1.0f), 1.0f, percent()));
-                grp->addChild (std::make_unique<APF> (P (e, "decay"), nm (e, "Decay"), juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, percent()));
-                break;
-            case Scratch:
-                grp->addChild (std::make_unique<APC> (P (e, "range"), nm (e, "Range"), divs, divisionIndex ("1/4")));
-                grp->addChild (std::make_unique<APF> (P (e, "maxspeed"), nm (e, "Max speed"), juce::NormalisableRange<float> (1.0f, 8.0f, 0.01f), 3.0f, speedX()));
-                grp->addChild (std::make_unique<APF> (P (e, "tone"), nm (e, "Tone"), freqRange (1000.0f, 20000.0f), 9000.0f, hz()));
-                grp->addChild (std::make_unique<APF> (P (e, "level"), nm (e, "Level"), juce::NormalisableRange<float> (-24.0f, 6.0f, 0.1f), 0.0f, db()));
-                break;
-            case Turntable:
-                grp->addChild (std::make_unique<APF> (P (e, "revspeed"), nm (e, "Rev speed"), juce::NormalisableRange<float> (0.5f, 4.0f), 2.0f, speedX()));
-                grp->addChild (std::make_unique<APF> (P (e, "level"), nm (e, "Level"), juce::NormalisableRange<float> (-24.0f, 6.0f, 0.1f), 0.0f, db()));
-                break;
-            case Reverse:
-                grp->addChild (std::make_unique<APC> (P (e, "revmode"), nm (e, "Type"), juce::StringArray { "Sur place", "CDJ" }, 0));
-                break;
-            case Pitch:
-                grp->addChild (std::make_unique<APF> (P (e, "min"), nm (e, "Min"), juce::NormalisableRange<float> (-24.0f, 24.0f, 0.01f), -12.0f, semis()));
-                grp->addChild (std::make_unique<APF> (P (e, "max"), nm (e, "Max"), juce::NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 12.0f, semis()));
-                break;
-            case Crush:
-                grp->addChild (std::make_unique<APF> (P (e, "bits"), nm (e, "Bits"), juce::NormalisableRange<float> (1.0f, 16.0f, 0.1f), 4.0f,
-                                                      Attr().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1) + " bits"; })));
-                grp->addChild (std::make_unique<APF> (P (e, "down"), nm (e, "Downsample"), juce::NormalisableRange<float> (1.0f, 64.0f, 0.1f, 0.5f), 12.0f,
-                                                      Attr().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1) + "x"; })));
-                break;
-            case Echo:
-                grp->addChild (std::make_unique<APC> (P (e, "time"), nm (e, "Time"), divs, divisionIndex ("1/8D")));
-                grp->addChild (std::make_unique<APF> (P (e, "feedback"), nm (e, "Feedback"), juce::NormalisableRange<float> (0.0f, 0.98f), 0.55f, percent()));
-                grp->addChild (std::make_unique<APB> (P (e, "pingpong"), nm (e, "Ping-pong"), true));
-                grp->addChild (std::make_unique<APF> (P (e, "tone"), nm (e, "Tone"), freqRange (500.0f, 20000.0f), 7000.0f, hz()));
-                grp->addChild (std::make_unique<APF> (P (e, "lowcut"), nm (e, "Low cut"), freqRange (20.0f, 2000.0f), 150.0f, hz()));
-                grp->addChild (std::make_unique<APF> (P (e, "duck"), nm (e, "Dry duck"), juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, percent()));
-                break;
-            case Reverb:
-                grp->addChild (std::make_unique<APF> (P (e, "size"), nm (e, "Size"), juce::NormalisableRange<float> (0.0f, 1.0f), 0.8f, percent()));
-                grp->addChild (std::make_unique<APF> (P (e, "damp"), nm (e, "Damping"), juce::NormalisableRange<float> (0.0f, 1.0f), 0.4f, percent()));
-                grp->addChild (std::make_unique<APF> (P (e, "width"), nm (e, "Width"), juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, percent()));
-                grp->addChild (std::make_unique<APF> (P (e, "lowcut"), nm (e, "Low cut"), freqRange (20.0f, 2000.0f), 250.0f, hz()));
-                grp->addChild (std::make_unique<APF> (P (e, "duck"), nm (e, "Dry duck"), juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, percent()));
-                break;
-            case Trans:
-                grp->addChild (std::make_unique<APC> (P (e, "long"), nm (e, "Long"), divs, divisionIndex ("1/4")));
-                grp->addChild (std::make_unique<APC> (P (e, "short"), nm (e, "Short"), divs, divisionIndex ("1/32")));
-                grp->addChild (std::make_unique<APF> (P (e, "duty"), nm (e, "Duty"), juce::NormalisableRange<float> (0.05f, 0.95f), 0.5f, percent()));
-                grp->addChild (std::make_unique<APF> (P (e, "depth"), nm (e, "Depth"), juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, percent()));
-                break;
-            case Time:
-                grp->addChild (std::make_unique<APB> (P (e, "rangesync"), nm (e, "Range = Rate"), true));
-                grp->addChild (std::make_unique<APC> (P (e, "range"), nm (e, "Range"), divs, divisionIndex ("1 bar")));
-                break;
-            default: break;
+            const auto* typesPtr = &types;
+            auto spec = [typesPtr, s, k] () -> const SpecDef* {
+                const int t = (*typesPtr)[(size_t) s].load();
+                if (t < 0) return nullptr;
+                const auto& d = specDefs (t);
+                return k < (int) d.size() ? &d[(size_t) k] : nullptr;
+            };
+            auto attr = Attr()
+                .withStringFromValueFunction ([spec] (float v, int) {
+                    if (auto* d = spec()) return d->textFor (d->fromNorm (v));
+                    return juce::String ("-");
+                })
+                .withValueFromStringFunction ([spec] (const juce::String& t) {
+                    if (auto* d = spec()) return d->toNorm (d->parse (t));
+                    return t.getFloatValue();
+                });
+            grp->addChild (std::make_unique<APF> (P (genericPid (s, k)), n + "Param " + juce::String (k + 1),
+                                                  juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f, attr));
         }
         layout.add (std::move (grp));
     }

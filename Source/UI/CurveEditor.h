@@ -12,8 +12,8 @@ public:
     explicit CurveEditor (BeatRackProcessor& p);
     ~CurveEditor() override;
 
-    void setTarget (int effect, int lane);
-    int getEffect() const { return effect; }
+    void setTarget (int slot, int lane);
+    int getSlot() const { return effect; }
     int getLane() const { return lane; }
     int getPattern() const;
 
@@ -21,6 +21,10 @@ public:
     Tool getTool() const { return tool; }
     void setGrid (int divisions) { grid = juce::jlimit (1, 64, divisions); repaint(); }
     int getGrid() const { return grid; }
+    void setGridY (int divisions) { gridY = juce::jlimit (1, 64, divisions); repaint(); }
+    int getGridY() const { return gridY; }
+    void setShowScope (bool s) { showScope = s; repaint(); }
+    bool getShowScope() const { return showScope; }
     void setSnap (bool s) { snap = s; }
     bool getSnap() const { return snap; }
 
@@ -41,7 +45,11 @@ public:
 
 private:
     BeatRackProcessor& proc;
-    int effect = 0, lane = 0;
+    int effect = 0, lane = 0;   // effect = slot affiché
+    int type() const { return juce::jmax (0, proc.getSlotType (effect)); }
+    int gridY = 8;
+    bool showScope = true;
+    void paintScope (juce::Graphics&, juce::Rectangle<float> a, juce::Colour colour) const;
     Tool tool = Tool::Points;
     int grid = 16;
     bool snap = true;

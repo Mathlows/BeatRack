@@ -58,6 +58,19 @@ static void setParam (BeatRackProcessor& p, const juce::String& id, float value)
         c->setValueNotifyingHost (c->convertTo0to1 (value));
 }
 
+
+// Slot du premier effet de ce type (ajouté en fin de chaîne s'il n'existe pas encore)
+static int slotOf (BeatRackProcessor& p, int type)
+{
+    for (int s : p.visibleSlots())
+        if (p.getSlotType (s) == type) return s;
+    const int s = p.addEffect (type);
+    jassert (s >= 0);
+    return s;
+}
+static void setFx (BeatRackProcessor& p, int type, const char* name, float value) { p.setSlotValue (slotOf (p, type), name, value); }
+static float getFx (BeatRackProcessor& p, int type, const char* name) { return p.slotValue (slotOf (p, type), name); }
+
 static juce::AudioBuffer<float> render (BeatRackProcessor& p, const juce::AudioBuffer<float>& in, double sr,
                                         std::function<void (juce::MidiBuffer&, int start, int len)> midiGen = {})
 {
@@ -185,9 +198,9 @@ static void testEffects (const juce::File& outDir)
     for (int e = 0; e < NumEffects; ++e)
     {
         BeatRackProcessor p;
-        setParam (p, pid (e, "on"), 1.0f);
-        if (e == Scratch || e == Turntable) setParam (p, pid (e, "smooth"), 15.0f);
-        if (e == Pitch) { p.curves.set (e, kLaneMain, 0, genericPresets()[0].main); }
+        setFx (p, e, "on", 1.0f);
+        if (e == Scratch || e == Turntable) setFx (p, e, "smooth", 15.0f);
+        if (e == Pitch) { p.curves.set (slotOf (p, e), kLaneMain, 0, genericPresets()[0].main); }
         auto out = render (p, input, sr);
         float peak;
         const bool finite = allFinite (out, peak);
@@ -210,8 +223,8 @@ static void testEffects (const juce::File& outDir)
             for (int pat : { 0, 1, 2, 3, 4, 5 })
             {
                 BeatRackProcessor p;
-                setParam (p, pid (e, "on"), 1.0f);
-                setParam (p, pid (e, "pattern"), (float) (pat + 1));
+                setFx (p, e, "on", 1.0f);
+                setFx (p, e, "pattern", (float) (pat + 1));
                 auto out = render (p, sine, sr);
                 float m = 0.0f; int at = 0;
                 for (int c = 0; c < 2; ++c)
@@ -228,7 +241,8 @@ static void testEffects (const juce::File& outDir)
     // Tous les effets ensemble, avec le temps CPU
     {
         BeatRackProcessor p;
-        for (int e = 0; e < NumEffects; ++e) setParam (p, pid (e, "on"), 1.0f);
+        for (int e : { Volume, Filter, Pan, Stutter, Scratch, Turntable, Reverse, Pitch, Echo, Reverb, Trans, Time }) setFx (p, e, "on", 1.0f);
+        CHECK (p.addEffect (Crush) < 0, "13th effect refused");
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         auto out = render (p, input, sr);
         const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
@@ -245,24 +259,22 @@ static void testMidi (const juce::File& outDir)
     const double sr = 48000.0;
     auto input = makeInput (sr, 8.0);
     BeatRackProcessor p;
-    // Stutter en trigger MIDI : note E (Stutter) octave pattern 3 = 24 + 2*12 + 4 = 52
-    setParam (p, pid (Stutter, "on"), 1.0f);
-    setParam (p, pid (Stutter, "trigger"), 1.0f);
-    setParam (p, pid (Stutter, "mode"), 1.0f); // Trig
-    p.curves.set (Stutter, kLaneMain, 2, Curve::flat (1.0f));
+    // Stutter en trigger MIDI : 2e onglet (après le Volume) = C#, pattern 3 = 24 + 2*12 + 1 = 49
+    setFx (p, Stutter, "on", 1.0f);
+    setFx (p, Stutter, "trigger", 1.0f);
+    setFx (p, Stutter, "mode", 1.0f); // Trig
+    p.curves.set (slotOf (p, Stutter), kLaneMain, 2, Curve::flat (1.0f));
     const int noteOn = (int) (sr * 2.0), noteOff = (int) (sr * 3.0);
     auto out = render (p, input, sr, [&] (juce::MidiBuffer& m, int start, int len) {
-        if (noteOn >= start && noteOn < start + len) m.addEvent (juce::MidiMessage::noteOn (1, 52, (juce::uint8) 100), noteOn - start);
-        if (noteOff >= start && noteOff < start + len) m.addEvent (juce::MidiMessage::noteOff (1, 52), noteOff - start);
+        if (noteOn >= start && noteOn < start + len) m.addEvent (juce::MidiMessage::noteOn (1, 49, (juce::uint8) 100), noteOn - start);
+        if (noteOff >= start && noteOff < start + len) m.addEvent (juce::MidiMessage::noteOff (1, 49), noteOff - start);
     });
-    CHECK (p.getCurrentPattern (Stutter) == 2, "MIDI note selects pattern 3 (got " << p.getCurrentPattern (Stutter) + 1 << ")");
-    int fxId, pat;
-    noteToEffect (121, fxId, pat);
-    CHECK (fxId == Trans && pat == 1, "C#8 = Trans pattern 2");
-    noteToEffect (14, fxId, pat);
-    CHECK (fxId == Time && pat == 2, "D-1 = Time pattern 3");
-    noteToEffect (55, fxId, pat);
-    CHECK (fxId == Reverse && pat == 2, "G2 = Reverse pattern 3");
+    CHECK (p.getCurrentPattern (slotOf (p, Stutter)) == 2, "MIDI note selects pattern 3 (got " << p.getCurrentPattern (slotOf (p, Stutter)) + 1 << ")");
+    int pos, pat;
+    noteToSlot (55, pos, pat);
+    CHECK (pos == 7 && pat == 2, "G2 = 8e onglet, pattern 3");
+    noteToSlot (13, pos, pat);
+    CHECK (pos == 1 && pat == -1, "C#-1 = 2e onglet, relance sans pattern");
 
     // Avant la note : transparent. Pendant : différent.
     juce::AudioBuffer<float> a (2, noteOn - 1000), b (2, noteOn - 1000);
@@ -293,7 +305,7 @@ static void testNewFeatures (const juce::File& outDir)
     // Reverse sur place : preset "Last beat" -> le temps 4 de chaque mesure est joué à l'envers à sa place
     {
         BeatRackProcessor p;
-        setParam (p, pid (Reverse, "on"), 1.0f);
+        setFx (p, Reverse, "on", 1.0f);
         auto out = render (p, in, sr);
         CHECK (p.getLatencySamples() == LA, "in-place reverse reports latency (" << p.getLatencySamples() << ")");
         const int ts = (int) (sr * 1.5), te = (int) (sr * 2.0);   // 2e mesure... (mesure 1 = 0..2 s, temps 4 = 1.5..2 s)
@@ -315,8 +327,8 @@ static void testNewFeatures (const juce::File& outDir)
     // Reverse CDJ : pas de latence
     {
         BeatRackProcessor p;
-        setParam (p, pid (Reverse, "on"), 1.0f);
-        setParam (p, pid (Reverse, "revmode"), 1.0f);
+        setFx (p, Reverse, "on", 1.0f);
+        setFx (p, Reverse, "revmode", 1.0f);
         auto out = render (p, in, sr);
         CHECK (p.getLatencySamples() == 0, "CDJ reverse has no latency");
         // point d'enclenchement retardé par le lissage de la courbe (Smooth 2 ms) : on cherche l'alignement
@@ -333,7 +345,7 @@ static void testNewFeatures (const juce::File& outDir)
     // Trans : 1/8 (niveau 0.45), depth 100 % -> la 2e moitié de chaque croche est coupée
     {
         BeatRackProcessor p;
-        setParam (p, pid (Trans, "on"), 1.0f);
+        setFx (p, Trans, "on", 1.0f);
         auto out = render (p, in, sr);
         const int eighth = (int) (sr * 0.25);
         double openE = 0, closedE = 0;
@@ -349,8 +361,8 @@ static void testNewFeatures (const juce::File& outDir)
     // Turntable Level : -12 dB, tape stop -> 1re moitié intacte, 2e moitié atténuée
     {
         BeatRackProcessor p;
-        setParam (p, pid (Turntable, "on"), 1.0f);
-        setParam (p, pid (Turntable, "level"), -12.0f);
+        setFx (p, Turntable, "on", 1.0f);
+        setFx (p, Turntable, "level", -12.0f);
         auto out = render (p, in, sr);
         float err = 0.0f;
         for (int k = (int) (sr * 2.05); k < (int) (sr * 2.95); ++k) err = juce::jmax (err, std::abs (sampleAt (out, k) - sampleAt (in, k)));
@@ -362,7 +374,7 @@ static void testNewFeatures (const juce::File& outDir)
     // Scratch : énergie au-dessus de 8 kHz quasi nulle (anti-repliement + tone + max speed)
     {
         BeatRackProcessor p;
-        setParam (p, pid (Scratch, "on"), 1.0f);
+        setFx (p, Scratch, "on", 1.0f);
         juce::AudioBuffer<float> sine (2, (int) (sr * 4.0));
         for (int i = 0; i < sine.getNumSamples(); ++i)
             for (int c = 0; c < 2; ++c) sine.setSample (c, i, 0.4f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1000.0 * i / sr));
@@ -388,8 +400,8 @@ static void testNewFeatures (const juce::File& outDir)
         const int beat = (int) (sr * 0.5), bar = 4 * beat;
         {
             BeatRackProcessor p;
-            setParam (p, pid (Time, "on"), 1.0f);
-            setParam (p, pid (Time, "pattern"), 2.0f);   // Repeat 1er temps
+            setFx (p, Time, "on", 1.0f);
+            setFx (p, Time, "pattern", 2.0f);   // Repeat 1er temps
             auto out = render (p, in, sr);
             const float e = bestErr (out, [&] (int t) { return t - beat; }, bar + beat + 2000, bar + 2 * beat - 2000);
             const float e3 = bestErr (out, [&] (int t) { return t - 3 * beat; }, bar + 3 * beat + 2000, bar + 4 * beat - 2000);
@@ -398,7 +410,7 @@ static void testNewFeatures (const juce::File& outDir)
         }
         {
             BeatRackProcessor p;
-            setParam (p, pid (Time, "on"), 1.0f);   // pattern 1 = Half speed
+            setFx (p, Time, "on", 1.0f);   // pattern 1 = Half speed
             auto out = render (p, in, sr);
             // à t (dans la 2e mesure), on entend la position bar + (t - bar) / 2
             const float e = bestErr (out, [&] (int t) { return bar + (t - bar) / 2; }, bar + 4000, 2 * bar - 4000);
@@ -407,8 +419,8 @@ static void testNewFeatures (const juce::File& outDir)
         }
         {
             BeatRackProcessor p;
-            setParam (p, pid (Time, "on"), 1.0f);
-            setParam (p, pid (Time, "pattern"), 5.0f);   // Reverse dernier temps
+            setFx (p, Time, "on", 1.0f);
+            setFx (p, Time, "pattern", 5.0f);   // Reverse dernier temps
             auto out = render (p, in, sr);
             const int t0 = bar + 3 * beat;
             float e = 1.0f, eLate = 1.0f;
@@ -428,8 +440,8 @@ static void testNewFeatures (const juce::File& outDir)
         for (int pat = 1; pat <= 8; ++pat)
         {
             BeatRackProcessor p;
-            setParam (p, pid (Time, "on"), 1.0f);
-            setParam (p, pid (Time, "pattern"), (float) pat);
+            setFx (p, Time, "on", 1.0f);
+            setFx (p, Time, "pattern", (float) pat);
             auto out = render (p, sine, sr);
             float m = 0.0f;
             for (int i = 2; i < out.getNumSamples(); ++i)
@@ -442,18 +454,92 @@ static void testNewFeatures (const juce::File& outDir)
     // Lecture arrêtée : la courbe ne défile pas, pas de tête de lecture
     {
         BeatRackProcessor p;
-        setParam (p, pid (Volume, "on"), 1.0f);
+        setFx (p, Volume, "on", 1.0f);
         FakePlayHead stopped; stopped.playing = false; stopped.ppq = 3.3;
         p.setPlayHead (&stopped);
         p.prepareToPlay (sr, 512);
         juce::AudioBuffer<float> buf (2, 512);
         juce::MidiBuffer midi;
         p.processBlock (buf, midi);
-        const float ph1 = p.meters[Volume].phase.load();
+        const auto vs = (size_t) slotOf (p, Volume);
+        const float ph1 = p.meters[vs].phase.load();
         for (int i = 0; i < 20; ++i) p.processBlock (buf, midi);
-        CHECK (std::abs (p.meters[Volume].phase.load() - ph1) < 1e-6f, "phase frozen when stopped");
-        CHECK (! p.meters[Volume].active.load(), "no playhead when stopped");
+        CHECK (std::abs (p.meters[vs].phase.load() - ph1) < 1e-6f, "phase frozen when stopped");
+        CHECK (! p.meters[vs].active.load(), "no playhead when stopped");
         p.setPlayHead (nullptr);
+    }
+}
+
+static void testSlotsFiltersScope (const juce::File& outDir)
+{
+    std::cout << "Slots / filtres / scope\n";
+    const double sr = 48000.0;
+    auto input = makeInput (sr, 4.0);
+
+    // Deux fois le même effet avec des réglages différents = deux traitements distincts
+    {
+        BeatRackProcessor a, b, c;
+        const int s1 = a.addEffect (Echo);
+        a.setSlotValue (s1, "time", (float) divisionIndex ("1/4"));
+        const int t1 = b.addEffect (Echo);
+        b.setSlotValue (t1, "time", (float) divisionIndex ("1/4"));
+        const int t2 = b.addEffect (Echo);
+        b.setSlotValue (t2, "time", (float) divisionIndex ("1/16"));
+        b.setSlotValue (t2, "feedback", 0.2f);
+        CHECK (t1 != t2 && b.getSlotType (t2) == Echo, "two echoes");
+        for (auto* p : { &a, &b }) for (int s : p->visibleSlots()) p->curves.set (s, kLaneMain, 0, Curve::flat (1.0f));
+        auto oa = render (a, input, sr), ob = render (b, input, sr);
+        float peak;
+        CHECK (allFinite (ob, peak) && peak < 4.0f, "double echo finite");
+        CHECK (rmsDiff (oa, ob) > 1e-3f, "second echo is processed on top of the first");
+        writeWav (ob, sr, outDir.getChildFile ("40_double_echo.wav"));
+        juce::ignoreUnused (c);
+    }
+
+    // Filtres : chaque type est stable, audible et différent des autres
+    {
+        std::vector<juce::AudioBuffer<float>> outs;
+        const char* names[] = { "lp", "hp", "bp", "notch", "lp24", "hp24", "combplus", "combminus", "flanger", "phaser" };
+        for (int t = 0; t < NumFilterTypes; ++t)
+        {
+            BeatRackProcessor p;
+            const int f = p.addEffect (Filter);
+            p.setSlotValue (f, "type", (float) t);
+            p.setSlotValue (f, "reso", 0.6f);
+            p.curves.set (f, kLaneMain, 0, genericPresets()[0].main);   // balayage sinus
+            auto out = render (p, input, sr);
+            float peak;
+            const bool fin = allFinite (out, peak);
+            const float d = rmsDiff (out, input);
+            std::cout << "  filter " << juce::String (names[t]).paddedRight (' ', 10) << " peak " << juce::String (peak, 3) << "  diff " << juce::String (d, 4) << "\n";
+            CHECK (fin && peak < 3.0f, "filter " << names[t] << " stable");
+            CHECK (d > 1e-3f, "filter " << names[t] << " audible");
+            writeWav (out, sr, outDir.getChildFile ("41_filter_" + juce::String (names[t]) + ".wav"));
+            outs.push_back (out);
+        }
+        for (size_t i = 0; i < outs.size(); ++i)
+            for (size_t j = i + 1; j < outs.size(); ++j)
+                CHECK (rmsDiff (outs[i], outs[j]) > 1e-3f, "filter types " << i << " and " << j << " differ");
+    }
+
+    // Oscilloscope : le Volume (gate) donne une sortie plus faible que l'entrée sur une partie du cycle
+    {
+        BeatRackProcessor p;
+        const int v = p.visibleSlots()[0];
+        p.setSlotValue (v, "on", 1.0f);
+        p.curves.set (v, kLaneMain, 0, Curve::fromList ({ { 0, 1, 0 }, { 0.5f, 1, 0 }, { 0.5f, 0, 0 }, { 1, 0, 0 } }));
+        p.uiSlot = v;
+        render (p, input, sr);
+        float inFirst = 0, outFirst = 0, inSecond = 0, outSecond = 0;
+        for (int i = 4; i < BeatRackProcessor::kScopeBins / 2 - 4; ++i)
+        {
+            inFirst += p.scope.in[(size_t) i].load(); outFirst += p.scope.out[(size_t) i].load();
+            inSecond += p.scope.in[(size_t) (i + BeatRackProcessor::kScopeBins / 2)].load();
+            outSecond += p.scope.out[(size_t) (i + BeatRackProcessor::kScopeBins / 2)].load();
+        }
+        CHECK (p.scope.slot.load() == v && inFirst > 1.0f, "scope captures the input (" << inFirst << ")");
+        CHECK (std::abs (outFirst - inFirst) < inFirst * 0.05f, "scope: open half unchanged");
+        CHECK (outSecond < inSecond * 0.05f, "scope: gated half is silent (" << outSecond << " / " << inSecond << ")");
     }
 }
 
@@ -466,22 +552,23 @@ static void testPresets (const juce::File& outDir)
 
     BeatRackProcessor p;
     PresetManager pm (p);
-    auto fb = [&] { return p.apvts.getRawParameterValue (pid (Echo, "feedback"))->load(); };
+    auto fb = [&] { return getFx (p, Echo, "feedback"); };
 
     // --- Global ---
-    setParam (p, pid (Echo, "on"), 1.0f);
-    setParam (p, pid (Echo, "feedback"), 0.8f);
+    setFx (p, Echo, "feedback", 0.8f);
+    const int panSlot = slotOf (p, Pan);
     auto custom = gateCurve (5, 0.3f);
-    p.curves.set (Pan, kLaneMain, 2, custom);
-    p.moveEffect (0, 5);
-    const auto order = p.getOrder();
+    p.curves.set (panSlot, kLaneMain, 2, custom);
+    p.moveSlot (2, 0);
+    const auto order = p.visibleSlots();
+    CHECK (order.size() == 3 && p.getSlotType (order[0]) == Pan, "move slot");
     CHECK (pm.saveGlobal ("Mon edit"), "save global");
     CHECK (PresetManager::globalDir().getChildFile ("Mon edit.brpreset").existsAsFile(), "global file written");
 
     auto list = pm.globalList();
     CHECK (pm.loadGlobal (list[0]), "load Init");
-    CHECK (std::abs (fb() - 0.55f) < 1e-3f, "Init resets params");
-    CHECK (p.curves.get (Pan, kLaneMain, 2).toString() != custom.toString(), "Init resets curves");
+    CHECK (p.visibleSlots().size() == 1 && p.getSlotType (p.visibleSlots()[0]) == Volume, "Init = Volume seul");
+    CHECK (p.curves.get (panSlot, kLaneMain, 2).toString() != custom.toString(), "Init resets curves");
 
     list = pm.globalList();
     bool found = false;
@@ -489,8 +576,8 @@ static void testPresets (const juce::File& outDir)
         if (! e.factory && e.name == "Mon edit") { found = true; pm.loadGlobal (e); }
     CHECK (found, "user global preset listed");
     CHECK (std::abs (fb() - 0.8f) < 1e-3f, "global preset restores params");
-    CHECK (p.curves.get (Pan, kLaneMain, 2).toString() == custom.toString(), "global preset restores curves");
-    CHECK (p.getOrder() == order, "global preset restores order");
+    CHECK (p.curves.get (panSlot, kLaneMain, 2).toString() == custom.toString(), "global preset restores curves");
+    CHECK (p.visibleSlots() == order, "global preset restores chain");
     CHECK (pm.currentGlobal() == "Mon edit", "current global name");
 
     // tous les presets d'usine se chargent et sonnent
@@ -498,39 +585,47 @@ static void testPresets (const juce::File& outDir)
         if (e.factory)
         {
             pm.loadGlobal (e);
-            auto in = makeInput (48000.0, 2.0);
+            auto in = makeInput (48000.0, 8.0);
             auto out = render (p, in, 48000.0);
             float peak;
             CHECK (allFinite (out, peak) && peak < 4.0f, "factory preset " << e.name << " renders");
+            CHECK (e.factoryIndex == 0 || rmsDiff (out, in) > 1e-4f || e.factoryIndex == 5, "factory preset " << e.name << " is audible");
         }
 
     // --- Effet ---
-    setParam (p, pid (Stutter, "on"), 0.0f);
-    setParam (p, pid (Stutter, "gate"), 0.4f);
-    setParam (p, pid (Stutter, "rate"), (float) divisionIndex ("2 bars"));
+    pm.loadGlobal (pm.globalList()[0]);
+    const int ss = slotOf (p, Stutter);
+    setFx (p, Stutter, "on", 0.0f);
+    setFx (p, Stutter, "gate", 0.4f);
+    setFx (p, Stutter, "rate", (float) divisionIndex ("2 bars"));
     auto st = gateCurve (3, 0.7f);
-    p.curves.set (Stutter, kLaneMain, 6, st);
-    CHECK (pm.saveEffect (Stutter, "Mon stutter"), "save effect");
-    auto fl = pm.effectList (Stutter);
-    pm.loadEffect (Stutter, fl[0]);   // Défaut
-    CHECK (std::abs (p.apvts.getRawParameterValue (pid (Stutter, "gate"))->load() - 1.0f) < 1e-3f, "effect default resets params");
-    setParam (p, pid (Stutter, "on"), 1.0f);
-    fl = pm.effectList (Stutter);
+    p.curves.set (ss, kLaneMain, 6, st);
+    CHECK (pm.saveEffect (ss, "Mon stutter"), "save effect");
+    auto fl = pm.effectList (ss);
+    pm.loadEffect (ss, fl[0]);   // Défaut
+    CHECK (std::abs (getFx (p, Stutter, "gate") - 1.0f) < 1e-3f, "effect default resets params");
+    setFx (p, Stutter, "on", 1.0f);
+    fl = pm.effectList (ss);
     CHECK (fl.size() == 2 && fl[1].name == "Mon stutter", "user effect preset listed");
-    pm.loadEffect (Stutter, fl[1]);
-    CHECK (std::abs (p.apvts.getRawParameterValue (pid (Stutter, "gate"))->load() - 0.4f) < 1e-3f, "effect preset restores params");
-    CHECK ((int) p.apvts.getRawParameterValue (pid (Stutter, "rate"))->load() == divisionIndex ("2 bars"), "effect preset restores rate");
-    CHECK (p.curves.get (Stutter, kLaneMain, 6).toString() == st.toString(), "effect preset restores curves");
-    CHECK (p.apvts.getRawParameterValue (pid (Stutter, "on"))->load() > 0.5f, "effect preset keeps on/off");
-    CHECK (pm.currentEffect (Stutter) == "Mon stutter", "current effect preset name");
-    CHECK (! pm.loadEffect (Echo, fl[1]), "a stutter preset cannot load on echo");
+    pm.loadEffect (ss, fl[1]);
+    CHECK (std::abs (getFx (p, Stutter, "gate") - 0.4f) < 1e-3f, "effect preset restores params");
+    CHECK ((int) getFx (p, Stutter, "rate") == divisionIndex ("2 bars"), "effect preset restores rate");
+    CHECK (p.curves.get (ss, kLaneMain, 6).toString() == st.toString(), "effect preset restores curves");
+    CHECK (getFx (p, Stutter, "on") > 0.5f, "effect preset keeps on/off");
+    CHECK (pm.currentEffect (ss) == "Mon stutter", "current effect preset name");
+    CHECK (! pm.loadEffect (slotOf (p, Echo), fl[1]), "a stutter preset cannot load on echo");
 
+    // un 2e Stutter peut charger le même preset
+    const int ss2 = p.addEffect (Stutter);
+    CHECK (ss2 >= 0 && pm.loadEffect (ss2, fl[1]), "preset loads on a second stutter");
+    CHECK (std::abs (p.slotValue (ss2, "gate") - 0.4f) < 1e-3f, "second stutter gets the preset");
+    const int Stutter = ss;   // pour la suite (noms sauvés)
     // les noms sont sauvés avec le projet
     juce::MemoryBlock mb;
     p.getStateInformation (mb);
     BeatRackProcessor q;
     q.setStateInformation (mb.getData(), (int) mb.getSize());
-    CHECK (q.presetNames.fx[Stutter] == "Mon stutter", "preset names saved in project");
+    CHECK (q.presetNames.fx[(size_t) Stutter] == "Mon stutter", "preset names saved in project");
 
     // navigation
     PresetManager pm2 (q);
@@ -547,18 +642,55 @@ static void testState()
 {
     std::cout << "State\n";
     BeatRackProcessor a;
-    setParam (a, pid (Echo, "feedback"), 0.8f);
+    setFx (a, Echo, "feedback", 0.8f);
+    const int f = slotOf (a, Filter);
+    const int st2 = a.addEffect (Stutter);
+    const int st3 = a.duplicateSlot (st2);
+    a.setSlotValue (st3, "gate", 0.3f);
     auto c = gateCurve (3, 0.3f);
-    a.curves.set (Filter, kLaneMix, 5, c);
-    a.moveEffect (0, 7);
+    a.curves.set (f, kLaneMix, 5, c);
+    a.moveSlot (3, 0);
     juce::MemoryBlock mb;
     a.getStateInformation (mb);
 
     BeatRackProcessor b;
     b.setStateInformation (mb.getData(), (int) mb.getSize());
-    CHECK (std::abs (b.apvts.getRawParameterValue (pid (Echo, "feedback"))->load() - 0.8f) < 1e-3f, "param restored");
-    CHECK (b.curves.get (Filter, kLaneMix, 5).toString() == c.toString(), "curve restored");
-    CHECK (b.getOrder() == a.getOrder(), "order restored");
+    CHECK (std::abs (getFx (b, Echo, "feedback") - 0.8f) < 1e-3f, "param restored");
+    CHECK (b.curves.get (f, kLaneMix, 5).toString() == c.toString(), "curve restored");
+    CHECK (b.visibleSlots() == a.visibleSlots(), "chain restored");
+    CHECK (b.getSlotType (st3) == Stutter && std::abs (b.slotValue (st3, "gate") - 0.3f) < 1e-3f, "duplicate restored with its own params");
+    CHECK (std::abs (b.slotValue (st2, "gate") - 1.0f) < 1e-3f, "original keeps its params");
+
+    // retirer / limites
+    const auto before = b.visibleSlots().size();
+    b.removeSlot (st2);
+    CHECK (b.visibleSlots().size() == before - 1 && b.getSlotType (st2) == kNoEffect, "remove slot");
+    BeatRackProcessor one;
+    one.removeSlot (one.visibleSlots()[0]);
+    CHECK (one.visibleSlots().size() == 1, "the last effect cannot be removed");
+
+    // Projet de l'ancienne version (onglets fixes) : les effets allumés deviennent des slots
+    {
+        auto xml = juce::parseXML (R"(<BEATRACK order="volume,filter,pan,width,echo,stutter" uiEffect="4">
+            <PARAM id="out" value="-3"/>
+            <PARAM id="stutter_on" value="1"/><PARAM id="stutter_gate" value="0.4"/><PARAM id="stutter_pattern" value="3"/>
+            <PARAM id="echo_on" value="1"/><PARAM id="echo_feedback" value="0.7"/>
+            <PARAM id="volume_on" value="0"/>
+            <CURVES><C fx="stutter" lane="0" pattern="2" pts="0,0.25,0;1,0.25,0;"/><C fx="volume" lane="0" pattern="0" pts="0,0,0;1,0,0;"/></CURVES>
+            </BEATRACK>)");
+        BeatRackProcessor m;
+        m.applyStateTree (juce::ValueTree::fromXml (*xml), true);
+        const auto v = m.visibleSlots();
+        CHECK (v.size() == 2 && m.getSlotType (v[0]) == Echo && m.getSlotType (v[1]) == Stutter, "legacy: echo then stutter");
+        if (v.size() == 2)
+        {
+            CHECK (std::abs (m.slotValue (v[1], "gate") - 0.4f) < 1e-3f && (int) m.slotValue (v[1], "pattern") == 3, "legacy params");
+            CHECK (std::abs (m.slotValue (v[0], "feedback") - 0.7f) < 1e-3f && m.slotValue (v[0], "on") > 0.5f, "legacy echo");
+            CHECK (std::abs (m.curves.get (v[1], kLaneMain, 2).eval (0.5f) - 0.25f) < 1e-3f, "legacy curve");
+            CHECK (m.uiSlot.load() == v[1], "legacy selected tab (stutter)");
+        }
+        CHECK (std::abs (m.apvts.getRawParameterValue ("out")->load() + 3.0f) < 1e-3f, "legacy out gain");
+    }
 }
 
 static void screenshots (const juce::File& dir)
@@ -566,20 +698,36 @@ static void screenshots (const juce::File& dir)
     std::cout << "Screenshots -> " << dir.getFullPathName() << "\n";
     BeatRackProcessor p;
     p.prepareToPlay (48000.0, 512);
-    for (int e = 0; e < NumEffects; ++e) if (e % 3 != 2) setParam (p, pid (e, "on"), 1.0f);
-    // fait tourner un peu l'audio pour avoir une tête de lecture
-    juce::AudioBuffer<float> buf (2, 512);
+    setFx (p, Volume, "on", 1.0f);
+    for (int e : { Filter, Stutter, Turntable, Echo, Scratch, Reverse, Trans, Time }) slotOf (p, e);
+    const int st2 = p.duplicateSlot (slotOf (p, Stutter));
+    setFx (p, Reverse, "on", 0.0f);
+    setFx (p, Filter, "type", (float) FltFlanger);
+    p.setSlotValue (st2, "slice", (float) divisionIndex ("1/8"));
+    // fait tourner un peu l'audio (signal réel) pour avoir la tête de lecture et l'oscilloscope
+    auto in = makeInput (48000.0, 4.0);
+    FakePlayHead ph;
+    p.setPlayHead (&ph);
     juce::MidiBuffer midi;
-    for (int i = 0; i < 40; ++i) { buf.clear(); p.processBlock (buf, midi); }
+    auto run = [&] {
+        for (int start = 0; start + 512 <= in.getNumSamples(); start += 512)
+        {
+            juce::AudioBuffer<float> buf (2, 512);
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, in, c, start, 512);
+            ph.ppq = start / 24000.0 + 1e-3;
+            p.processBlock (buf, midi);
+        }
+    };
 
     p.presetNames.global = "Echo out (fin de 4 mesures)";
-    p.presetNames.fx[Echo] = "Mon echo dub";
+    p.presetNames.fx[(size_t) slotOf (p, Echo)] = "Mon echo dub";
     std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
     // capture du MIDI map
     for (auto* c : ed->getChildren())
         if (auto* o = dynamic_cast<MidiMapOverlay*> (c))
         {
             o->setVisible (true);
+            o->toFront (false);
             auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
             juce::FileOutputStream os (dir.getChildFile ("ui_midimap.png"));
             os.setPosition (0); os.truncate();
@@ -587,19 +735,22 @@ static void screenshots (const juce::File& dir)
             o->setVisible (false);
         }
     auto* editor = dynamic_cast<BeatRackEditor*> (ed.get());
-    const int shots[][2] = { { Volume, 0 }, { Stutter, 0 }, { Turntable, 0 }, { Echo, 0 }, { Filter, 0 }, { Turntable, 1 },
-                             { Scratch, 0 }, { Reverse, 0 }, { Trans, 0 }, { Time, 0 } };
+    const int shots[][2] = { { slotOf (p, Volume), 0 }, { slotOf (p, Stutter), 0 }, { slotOf (p, Turntable), 0 }, { slotOf (p, Echo), 0 },
+                             { slotOf (p, Filter), 0 }, { slotOf (p, Turntable), 1 }, { slotOf (p, Scratch), 0 }, { slotOf (p, Reverse), 0 },
+                             { slotOf (p, Trans), 0 }, { slotOf (p, Time), 0 }, { st2, 0 } };
     int n = 0;
     for (auto& s : shots)
     {
         editor->showEffect (s[0], s[1]);
+        run();   // l'oscilloscope suit l'onglet affiché
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         juce::PNGImageFormat png;
-        auto f = dir.getChildFile ("ui_" + juce::String (n++) + "_" + effectInfo (s[0]).key + (s[1] ? "_mix" : "") + ".png");
+        auto f = dir.getChildFile ("ui_" + juce::String (n++) + "_" + effectInfo (p.getSlotType (s[0])).key + (s[1] ? "_mix" : "") + ".png");
         f.deleteFile();
         juce::FileOutputStream os (f);
         png.writeImageToStream (img, os);
     }
+    p.setPlayHead (nullptr);
 }
 
 // Charge le .vst3 compilé comme le ferait un hôte (Ableton) et le fait tourner.
@@ -629,7 +780,7 @@ static void hostTest (const juce::String& path, const juce::File& outDir)
     for (auto* prm : inst->getParameters())
     {
         const auto name = prm->getName (64);
-        if (name == "Stutter On" || name == "Volume On") prm->setValueNotifyingHost (1.0f);
+        if (name == "1 On") prm->setValueNotifyingHost (1.0f);   // le Volume de départ
     }
     auto input = makeInput (48000.0, 4.0);
     juce::AudioBuffer<float> out (input);
@@ -679,6 +830,7 @@ int main (int argc, char** argv)
     testEffects (outDir);
     testMidi (outDir);
     testNewFeatures (outDir);
+    testSlotsFiltersScope (outDir);
     testPresets (outDir);
     if (argc > 2 && juce::String (argv[2]) == "--screens") screenshots (outDir);
     if (argc > 3 && juce::String (argv[2]) == "--host") hostTest (juce::String (argv[3]), outDir);

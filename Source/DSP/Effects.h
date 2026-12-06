@@ -22,9 +22,20 @@ struct Mod
     float amount() const noexcept { return presence * mix * mixLane; }
 };
 
+// Valeur réelle d'un paramètre spécifique (stocké normalisé dans un paramètre générique du slot)
+struct PV
+{
+    std::atomic<float>* norm = nullptr;
+    juce::NormalisableRange<float> range;
+    float load() const noexcept { return range.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, norm->load (std::memory_order_relaxed))); }
+};
+
 class Effect
 {
 public:
+    int type = -1;
+    std::vector<std::unique_ptr<PV>> params;   // possédés par l'effet
+
     virtual ~Effect() = default;
     virtual void prepare (double sampleRate) { sr = sampleRate; }
     virtual void reset() {}
@@ -41,5 +52,5 @@ protected:
     }
 };
 
-std::unique_ptr<Effect> createEffect (int id, juce::AudioProcessorValueTreeState& apvts);
+std::unique_ptr<Effect> createEffect (int type, int slot, juce::AudioProcessorValueTreeState& apvts);
 } // namespace br

@@ -12,6 +12,8 @@ namespace br
 class MidiMapOverlay : public juce::Component
 {
 public:
+    explicit MidiMapOverlay (BeatRackProcessor& p) : proc (p) {}
+    BeatRackProcessor& proc;
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override { setVisible (false); }
 };
@@ -26,7 +28,7 @@ public:
     void resized() override;
 
     // utilisé par les tests (captures d'écran)
-    void showEffect (int e, int l = kLaneMain) { selectEffect (e); setLane (l); }
+    void showEffect (int slot, int l = kLaneMain) { selectEffect (slot); setLane (l); }
 
 private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -45,8 +47,9 @@ private:
     juce::TextButton copyBtn { "Copy" }, pasteBtn { "Paste" };
 
     std::array<juce::TextButton, 5> toolBtns;
-    juce::TextButton gridMinus { "-" }, gridPlus { "+" };
-    juce::Label gridLabel;
+    juce::TextButton gridMinus { "-" }, gridPlus { "+" }, gridYMinus { "-" }, gridYPlus { "+" };
+    juce::Label gridLabel, gridYLabel;
+    juce::ToggleButton scopeBtn { "Scope" };
     juce::ToggleButton snapBtn { "Snap" };
     juce::TextButton shapesBtn { "Shapes" }, flipHBtn { "Retourner" }, flipVBtn { "Inverser" },
                      shiftL { "<" }, shiftR { ">" }, undoBtn { "Undo" }, clearBtn { "Clear" };
@@ -77,14 +80,17 @@ private:
         std::unique_ptr<SliderAttachment> sa;
         std::unique_ptr<ComboAttachment> ca;
         std::unique_ptr<ButtonAttachment> ba;
+        std::unique_ptr<juce::ParameterAttachment> pa;
         bool wide = false;
     };
     std::vector<Control> controls;
 
-    MidiMapOverlay overlay;
+    MidiMapOverlay overlay { proc };
     juce::TooltipWindow tooltipWindow { this, 500 };
 
-    int effect = 0, lane = kLaneMain;
+    int effect = 0, lane = kLaneMain;   // effect = slot affiché
+    int shownType = -1;
+    int type() const { return juce::jmax (0, proc.getSlotType (effect)); }
     bool shownLatency = false;
     std::optional<std::pair<Curve, Curve>> clipboard;
     juce::Rectangle<int> headerArea, controlsArea;
@@ -92,7 +98,7 @@ private:
     void selectEffect (int e);
     void setLane (int l);
     void buildControls();
-    void addControl (const juce::String& paramId, const juce::String& label, ParamKind kind);
+    void addControl (const juce::String& paramId, const juce::String& label, ParamKind kind, const SpecDef* spec = nullptr);
     void showShapesMenu();
     Curve neutralCurve() const;
     void timerCallback() override;

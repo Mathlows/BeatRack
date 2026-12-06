@@ -39,40 +39,62 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
-    // État complet (preset global) et état d'un effet (preset d'effet). Thread UI.
+    // État complet (preset global) et état d'un slot (preset d'effet). Thread UI.
     juce::ValueTree createStateTree();
     void applyStateTree (const juce::ValueTree& state, bool restoreUi);
-    juce::ValueTree createEffectTree (int effect);
-    bool applyEffectTree (int effect, const juce::ValueTree& tree);
+    juce::ValueTree createEffectTree (int slot);
+    bool applyEffectTree (int slot, const juce::ValueTree& tree);
     void syncPatternsFromParams();   // après un chargement : aligne les patterns joués sur les paramètres
 
     // Nom des presets chargés (affichage, sauvegardé avec le projet)
     struct PresetNames
     {
         juce::String global;
-        std::array<juce::String, NumEffects> fx;
-        std::atomic<int> version { 0 };   // incrémenté à chaque chargement
+        std::array<juce::String, kNumSlots> fx;
+        std::atomic<int> version { 0 };   // incrémenté à chaque chargement / changement de la chaîne
     } presetNames;
 
     //==============================================================================
+    SlotTypes slotTypes;   // type d'effet de chaque slot (kNoEffect = vide). Déclaré avant apvts.
     juce::AudioProcessorValueTreeState apvts;
     CurveBank curves;
 
-    // Ordre de la chaîne : position -> id d'effet (12 x 4 bits dans un entier atomique)
-    std::array<int, NumEffects> getOrder() const;
-    void setOrder (const std::array<int, NumEffects>& o);
-    void moveEffect (int fromPos, int toPos);
+    // --- Slots (thread UI) ---
+    int getSlotType (int slot) const { return slot >= 0 && slot < kNumSlots ? slotTypes[(size_t) slot].load() : kNoEffect; }
+    std::vector<int> visibleSlots() const;              // slots occupés, dans l'ordre de la chaîne (= onglets)
+    juce::String slotName (int slot) const;             // "Stutter 2" si le même effet apparaît plusieurs fois
+    int addEffect (int type);                           // -1 si plus de place ; l'effet est ajouté en fin de chaîne, allumé
+    int duplicateSlot (int slot);                       // copie réglages + courbes juste après
+    void removeSlot (int slot);
+    void moveSlot (int fromPos, int toPos);             // positions dans visibleSlots()
+    void setSlotType (int slot, int type);              // remet le slot aux valeurs par défaut du type
+    juce::String spid (int slot, const juce::String& name) const;   // ID du paramètre "name" (commun ou spécifique) d'un slot
+    float slotValue (int slot, const juce::String& name) const;     // valeur réelle d'un paramètre de slot
+    void setSlotValue (int slot, const juce::String& name, float realValue);   // avec notification de l'hôte
+
+    // Ordre de la chaîne : position -> slot (12 x 4 bits dans un entier atomique)
+    std::array<int, kNumSlots> getOrder() const;
+    void setOrder (const std::array<int, kNumSlots>& o);
 
     // Pattern actuellement joué (choisi par le paramètre ou par MIDI)
-    int getCurrentPattern (int e) const { return rt[(size_t) e].patternUi.load(); }
-    void selectPattern (int e, int p);   // thread UI
+    int getCurrentPattern (int s) const { return rt[(size_t) s].patternUi.load(); }
+    void selectPattern (int s, int p);   // thread UI
 
     // Infos pour l'affichage
     struct Meter { std::atomic<float> phase { 0 }, main { 0 }, mix { 1 }; std::atomic<bool> active { false }; };
-    std::array<Meter, NumEffects> meters;
+    std::array<Meter, kNumSlots> meters;
 
-    // UI : effet / lane affichés (sauvegardés avec le projet)
-    std::atomic<int> uiEffect { 0 };
+    // Oscilloscope du slot affiché : crête entrée / sortie par case de la courbe
+    static constexpr int kScopeBins = 256;
+    struct Scope
+    {
+        std::array<std::atomic<float>, kScopeBins> in {}, out {};
+        std::atomic<int> slot { -1 };
+        std::atomic<int> version { 0 };
+    } scope;
+
+    // UI : slot affiché (sauvegardé avec le projet)
+    std::atomic<int> uiSlot { 0 };
 
     // Reverse "sur place" : active la latence d'anticipation si besoin (thread UI / timer)
     void updateLatencyState();
@@ -92,9 +114,15 @@ private:
         std::atomic<int> patternRequest { -1 };
         std::atomic<float>* on = nullptr, *mix = nullptr, *rate = nullptr, *mode = nullptr, *trigger = nullptr,
                           *patternP = nullptr, *smooth = nullptr, *mixlane = nullptr;
+        std::array<std::atomic<float>*, kNumGeneric> gen {};
     };
-    std::array<Runtime, NumEffects> rt;
-    std::array<std::unique_ptr<Effect>, NumEffects> fx;
+    std::array<Runtime, kNumSlots> rt;
+    std::array<std::unique_ptr<Effect>, kNumSlots> fx;   // protégé par fxLock (le thread audio le tient pendant processBlock)
+    juce::SpinLock fxLock;
+    void rebuildEffect (int slot);                       // (re)crée l'effet d'un slot selon son type
+    void resetSlotParams (int slot, int type, bool on);
+    std::atomic<int> laSlot { -1 };                      // slot du Reverse "sur place" (anticipation)
+    bool isInPlaceReverse (int slot) const;
     std::atomic<juce::uint64> orderBits { 0 };
     std::atomic<float>* outGain = nullptr;
 
@@ -111,7 +139,7 @@ private:
     struct RevEvent { long long t; bool start; };
     std::array<RevEvent, 512> revEvents {};
     int revHead = 0, revCount = 0;
-    struct DelayedNote { long long t; int effect, pattern; bool on; };
+    struct DelayedNote { long long t; int slot, pattern; bool on; };
     std::array<DelayedNote, 1024> delayed {};
     int delHead = 0, delCount = 0;
     bool aheadGate = false, inRegion = false;
@@ -120,9 +148,13 @@ private:
     long long nextEventTime (long long ts) const;
     void timerCallback() override { updateLatencyState(); }
 
-    void applyNote (int effect, int pattern, bool on);
+    void applyNote (int slot, int pattern, bool on);
     void allNotesOff();
-    static juce::uint64 encodeOrder (const std::array<int, NumEffects>& o);
+    static juce::uint64 encodeOrder (const std::array<int, kNumSlots>& o);
+    void migrateLegacyState (juce::ValueTree& state);
+    int scopeBin = -1, scopeSlotSeen = -1;
+    float scopeIn = 0.0f, scopeOut = 0.0f;
+    double laPhase = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatRackProcessor)
 };

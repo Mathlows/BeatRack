@@ -6,7 +6,7 @@
 
 namespace br
 {
-// Stocke toutes les courbes (effet x lane x pattern).
+// Stocke toutes les courbes (slot x lane x pattern).
 // Le thread UI édite les points ; le thread audio lit une table pré-calculée (double buffer, sans verrou).
 class CurveBank
 {
@@ -17,7 +17,9 @@ public:
 
     const Curve& get (int e, int lane, int p) const { return slot (e, lane, p).curve; }
     void set (int e, int lane, int p, const Curve& c);   // thread UI uniquement
-    void resetToDefaults();
+    void resetSlot (int slot, int type);       // les 8 patterns par défaut d'un type d'effet
+    void copySlot (int from, int to);
+    void swapSlots (int a, int b);
 
     inline float lookup (int e, int lane, int p, double phase) const noexcept
     {
@@ -32,6 +34,8 @@ public:
 
     juce::ValueTree toValueTree() const;
     void fromValueTree (const juce::ValueTree& v);
+    // ancien format (une courbe par type d'effet) : slotForKey renvoie le slot d'un type, ou -1
+    void fromLegacyValueTree (const juce::ValueTree& v, std::function<int (const juce::String&)> slotForKey);
 
     // incrémenté à chaque modification (l'UI s'en sert pour se redessiner)
     std::atomic<int> version { 0 };
@@ -43,7 +47,7 @@ private:
         std::array<std::vector<float>, 2> tables;
         std::atomic<int> front { 0 };
     };
-    std::array<Slot, NumEffects * kNumLanes * kNumPatterns> slots;
+    std::array<Slot, kNumSlots * kNumLanes * kNumPatterns> slots;
 
     static int index (int e, int lane, int p) { return (e * kNumLanes + lane) * kNumPatterns + p; }
     Slot& slot (int e, int lane, int p) { return slots[(size_t) index (e, lane, p)]; }

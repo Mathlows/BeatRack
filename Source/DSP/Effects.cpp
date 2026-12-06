@@ -12,16 +12,22 @@ constexpr float kPi = 3.14159265358979f;
 struct ParamReader
 {
     juce::AudioProcessorValueTreeState& s;
-    int e;
-    std::atomic<float>* get (const char* n) const
+    int type, slot;
+    std::vector<std::unique_ptr<PV>>* store;
+    const PV* get (const char* n) const
     {
-        auto* p = s.getRawParameterValue (pid (e, n));
-        jassert (p != nullptr);
-        return p;
+        const int k = specIndex (type, n);
+        jassert (k >= 0);
+        auto pv = std::make_unique<PV>();
+        pv->norm = s.getRawParameterValue (genericPid (slot, juce::jmax (0, k)));
+        pv->range = specDefs (type)[(size_t) juce::jmax (0, k)].range;
+        jassert (pv->norm != nullptr);
+        store->push_back (std::move (pv));
+        return store->back().get();
     }
 };
 
-double divBeats (std::atomic<float>* choice)
+double divBeats (const PV* choice)
 {
     const auto& d = divisions();
     return d[(size_t) juce::jlimit (0, (int) d.size() - 1, (int) choice->load())].beats;
@@ -118,7 +124,7 @@ public:
         blend (l, r, l * g, r * g, m.amount());
     }
 private:
-    std::atomic<float> *pMin, *pMax;
+    const PV *pMin, *pMax;
     float lo = 0, hi = 1;
 };
 
@@ -127,36 +133,137 @@ class FilterFx : public Effect
 {
 public:
     FilterFx (ParamReader p) : pType (p.get ("type")), pMin (p.get ("min")), pMax (p.get ("max")), pReso (p.get ("reso")) {}
-    void reset() override { f[0] = f[1] = {}; counter = 0; }
+    void prepare (double s) override
+    {
+        sr = s;
+        int n = 1;
+        while (n < (int) (s * 0.06) + 4) n <<= 1;
+        for (auto& b : buf) b.assign ((size_t) n, 0.0f);
+        mask = n - 1;
+        reset();
+    }
+    void reset() override
+    {
+        for (auto& x : f) x = {};
+        for (auto& x : f2) x = {};
+        for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
+        for (auto& c : ap) c.fill (0.0f);
+        last[0] = last[1] = 0.0f;
+        w = 0; counter = 0; dSm = -1.0f; apA = 0.0f;
+    }
     void block (double s) override
     {
         spb = s;
-        type = (int) pType->load();
+        type = juce::jlimit (0, NumFilterTypes - 1, (int) pType->load());
         lo = pMin->load(); hi = pMax->load();
-        const float reso = pReso->load();
+        reso = pReso->load();
         k = 1.0f / (0.6f + reso * reso * 14.0f);
     }
     void process (float& l, float& r, const Mod& m) override
     {
-        if (counter-- <= 0)
+        const float fc = juce::jlimit (16.0f, (float) (sr * 0.45), lo * std::pow (hi / juce::jmax (1.0f, lo), m.main));
+        float outL = l, outR = r;
+        if (type <= FltHP24)
         {
-            counter = 8;
-            const float fc = juce::jlimit (16.0f, (float) (sr * 0.45), lo * std::pow (hi / juce::jmax (1.0f, lo), m.main));
-            const float g = std::tan (kPi * fc / (float) sr);
-            a1 = 1.0f / (1.0f + g * (g + k)); a2 = g * a1; a3 = g * a2;
+            if (counter-- <= 0)
+            {
+                counter = 8;
+                const float g = std::tan (kPi * fc / (float) sr);
+                a1 = 1.0f / (1.0f + g * (g + k)); a2 = g * a1; a3 = g * a2;
+                b1 = 1.0f / (1.0f + g * (g + kButter)); b2 = g * b1; b3 = g * b2;
+            }
+            outL = svf (0, l);
+            outR = svf (1, r);
         }
-        float lp, bp, hp, outL, outR;
-        f[0].tick (l, a1, a2, a3, k, lp, bp, hp);
-        outL = type == 0 ? lp : type == 1 ? hp : bp;
-        f[1].tick (r, a1, a2, a3, k, lp, bp, hp);
-        outR = type == 0 ? lp : type == 1 ? hp : bp;
+        else if (type == FltPhaser)
+        {
+            if (counter-- <= 0)
+            {
+                counter = 8;
+                const float t = std::tan (kPi * juce::jmin (fc, (float) (sr * 0.4)) / (float) sr);
+                apA = (t - 1.0f) / (t + 1.0f);
+            }
+            const float fb = reso * 0.85f;
+            outL = phaser (0, l, fb);
+            outR = phaser (1, r, fb);
+        }
+        else
+        {
+            // Comb / Flanger : ligne à retard de 1 / fc
+            const float target = juce::jlimit (1.0f, (float) (mask - 2), (float) (sr / fc));
+            if (dSm < 0.0f) dSm = target;
+            dSm += (target - dSm) * 0.002f;
+            const float g = type == FltFlanger ? reso * 0.9f : 0.5f + 0.48f * reso;
+            const float sign = type == FltCombMinus ? -1.0f : 1.0f;
+            const float norm = std::sqrt (1.0f - g * g);
+            float io[2] = { l, r };
+            for (int c = 0; c < 2; ++c)
+            {
+                const float d = readDelay (c, dSm);
+                const float x = io[c];
+                if (type == FltFlanger)
+                {
+                    buf[(size_t) c][(size_t) w] = x + g * d;
+                    io[c] = 0.7f * (x + d);
+                }
+                else
+                {
+                    const float y = x + sign * g * d;
+                    buf[(size_t) c][(size_t) w] = y;
+                    io[c] = y * norm;
+                }
+            }
+            w = (w + 1) & mask;
+            outL = io[0]; outR = io[1];
+        }
         blend (l, r, outL, outR, m.amount());
     }
 private:
-    std::atomic<float> *pType, *pMin, *pMax, *pReso;
-    Svf f[2];
-    int type = 0, counter = 0;
-    float lo = 200, hi = 20000, k = 1.0f, a1 = 1, a2 = 0, a3 = 0;
+    const PV *pType, *pMin, *pMax, *pReso;
+    Svf f[2], f2[2];
+    std::array<std::vector<float>, 2> buf;
+    std::array<std::array<float, 6>, 2> ap {};
+    float last[2] {};
+    int type = 0, counter = 0, mask = 0, w = 0;
+    float lo = 200, hi = 20000, k = 1.0f, reso = 0.2f, a1 = 1, a2 = 0, a3 = 0, b1 = 1, b2 = 0, b3 = 0, dSm = -1.0f, apA = 0.0f;
+    static constexpr float kButter = 1.41421356f;
+
+    inline float svf (int c, float x) noexcept
+    {
+        float lp, bp, hp;
+        f[c].tick (x, a1, a2, a3, k, lp, bp, hp);
+        switch (type)
+        {
+            case FltLP: return lp;
+            case FltHP: return hp;
+            case FltBP: return bp;
+            case FltNotch: return lp + hp;
+            case FltLP24: { float l2, b, h; f2[c].tick (lp, b1, b2, b3, kButter, l2, b, h); return l2; }
+            case FltHP24: { float l2, b, h; f2[c].tick (hp, b1, b2, b3, kButter, l2, b, h); return h; }
+            default: return x;
+        }
+    }
+    inline float phaser (int c, float x, float fb) noexcept
+    {
+        float y = x + fb * last[c];
+        for (auto& z : ap[(size_t) c])
+        {
+            const float o = apA * y + z;
+            z = y - apA * o;
+            y = o;
+        }
+        last[c] = y;
+        return 0.5f * (x + y);
+    }
+    inline float readDelay (int c, float d) const noexcept
+    {
+        const float pos = (float) w - d;
+        const int i0 = (int) std::floor (pos);
+        const float fr = pos - (float) i0;
+        const auto& b = buf[(size_t) c];
+        const float x0 = b[(size_t) (i0 & mask)], x1 = b[(size_t) ((i0 + 1) & mask)];
+        return x0 + (x1 - x0) * fr;
+    }
 };
 
 //==============================================================================
@@ -174,7 +281,7 @@ public:
         blend (l, r, l * gl, r * gr, m.amount());
     }
 private:
-    std::atomic<float> *pMin, *pMax;
+    const PV *pMin, *pMax;
     float lo = -1, hi = 1;
 };
 
@@ -191,7 +298,7 @@ public:
         blend (l, r, mid + side, mid - side, m.amount());
     }
 private:
-    std::atomic<float> *pMin, *pMax;
+    const PV *pMin, *pMax;
     float lo = 0, hi = 2;
 };
 
@@ -253,7 +360,7 @@ public:
         blend (l, r, sl, sr2, e * m.amount());
     }
 private:
-    std::atomic<float> *pSlice, *pRoll, *pGate, *pDecay;
+    const PV *pSlice, *pRoll, *pGate, *pDecay;
     History hist;
     Ramp eng;
     DeclickReader reader;
@@ -342,7 +449,7 @@ public:
         blend (l, r, wl, wr, m.amount());
     }
 private:
-    std::atomic<float> *pRange, *pMax, *pTone, *pLevel;
+    const PV *pRange, *pMax, *pTone, *pLevel;
     History hist;
     XfadeTap tap;
     Ramp devRamp;
@@ -404,7 +511,7 @@ public:
         blend (l, r, wl, wr, m.amount());
     }
 private:
-    std::atomic<float> *pRev, *pLevel;
+    const PV *pRev, *pLevel;
     History hist;
     XfadeTap tap;
     OnePoleLP dc, dc2;
@@ -502,7 +609,7 @@ public:
         blend (l, r, wl * vol, wr * vol, m.presence * m.mix);
     }
 private:
-    std::atomic<float> *pSync, *pRange;
+    const PV *pSync, *pRange;
     History hist;
     XfadeTap tap;
     double rangeBeats = 4.0, pos = 0.0, vel = 0.0, lastRaw = 0.0, velCoef = 0.01, posCoef = 0.007;
@@ -542,7 +649,7 @@ public:
     }
     static constexpr float kOff = 0.1f;
 private:
-    std::atomic<float> *pLong, *pShort, *pDuty, *pDepth;
+    const PV *pLong, *pShort, *pDuty, *pDepth;
     Ramp gate, on;
     double longBeats = 1.0, shortBeats = 0.125;
     int steps = 4;
@@ -575,7 +682,7 @@ public:
         blend (l, r, a1 * w1 + a2 * w2, b1 * w1 + b2 * w2, m.amount());
     }
 private:
-    std::atomic<float> *pMin, *pMax;
+    const PV *pMin, *pMax;
     History hist;
     double ph = 0.0, window = 2400.0;
     float lo = -12, hi = 12;
@@ -599,7 +706,7 @@ public:
         blend (l, r, ol, orr, m.amount());
     }
 private:
-    std::atomic<float> *pBits, *pDown;
+    const PV *pBits, *pDown;
     float bits = 4, down = 12, counter = 0, hl = 0, hr = 0;
 };
 
@@ -660,7 +767,7 @@ public:
         r = r * dry + yr * wet;
     }
 private:
-    std::atomic<float> *pTime, *pFb, *pPing, *pTone, *pLow, *pDuck;
+    const PV *pTime, *pFb, *pPing, *pTone, *pLow, *pDuck;
     History dl, dr;
     OnePoleLP filt[4];
     double targetTime = 10000, timeSmooth = -1.0;
@@ -700,33 +807,38 @@ public:
         r = r * dry + b * wet;
     }
 private:
-    std::atomic<float> *pSize, *pDamp, *pWidth, *pLow, *pDuck;
+    const PV *pSize, *pDamp, *pWidth, *pLow, *pDuck;
     juce::Reverb verb;
     OnePoleLP hp[2];
     float duck = 0;
 };
 } // namespace
 
-std::unique_ptr<Effect> createEffect (int id, juce::AudioProcessorValueTreeState& apvts)
+std::unique_ptr<Effect> createEffect (int id, int slot, juce::AudioProcessorValueTreeState& apvts)
 {
-    ParamReader p { apvts, id };
+    std::vector<std::unique_ptr<PV>> store;
+    ParamReader p { apvts, id, slot, &store };
+    std::unique_ptr<Effect> fx;
     switch (id)
     {
-        case Volume:    return std::make_unique<VolumeFx> (p);
-        case Filter:    return std::make_unique<FilterFx> (p);
-        case Pan:       return std::make_unique<PanFx> (p);
-        case Width:     return std::make_unique<WidthFx> (p);
-        case Stutter:   return std::make_unique<StutterFx> (p);
-        case Scratch:   return std::make_unique<ScratchFx> (p);
-        case Turntable: return std::make_unique<TurntableFx> (p);
-        case Reverse:   return std::make_unique<ReverseFx> (p);
-        case Pitch:     return std::make_unique<PitchFx> (p);
-        case Crush:     return std::make_unique<CrushFx> (p);
-        case Echo:      return std::make_unique<EchoFx> (p);
-        case Reverb:    return std::make_unique<ReverbFx> (p);
-        case Trans:     return std::make_unique<TransFx> (p);
-        case Time:      return std::make_unique<TimeFx> (p);
-        default:        jassertfalse; return nullptr;
+        case Volume:    fx = std::make_unique<VolumeFx> (p); break;
+        case Filter:    fx = std::make_unique<FilterFx> (p); break;
+        case Pan:       fx = std::make_unique<PanFx> (p); break;
+        case Width:     fx = std::make_unique<WidthFx> (p); break;
+        case Stutter:   fx = std::make_unique<StutterFx> (p); break;
+        case Scratch:   fx = std::make_unique<ScratchFx> (p); break;
+        case Turntable: fx = std::make_unique<TurntableFx> (p); break;
+        case Reverse:   fx = std::make_unique<ReverseFx> (p); break;
+        case Pitch:     fx = std::make_unique<PitchFx> (p); break;
+        case Crush:     fx = std::make_unique<CrushFx> (p); break;
+        case Echo:      fx = std::make_unique<EchoFx> (p); break;
+        case Reverb:    fx = std::make_unique<ReverbFx> (p); break;
+        case Trans:     fx = std::make_unique<TransFx> (p); break;
+        case Time:      fx = std::make_unique<TimeFx> (p); break;
+        default:        return nullptr;
     }
+    fx->type = id;
+    fx->params = std::move (store);
+    return fx;
 }
 } // namespace br

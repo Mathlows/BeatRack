@@ -7,7 +7,7 @@ CurveBank::CurveBank()
 {
     for (auto& s : slots)
         for (auto& t : s.tables) t.assign (kTableSize, 0.0f);
-    resetToDefaults();
+    for (int e = 0; e < kNumSlots; ++e) resetSlot (e, 0);
 }
 
 void CurveBank::render (const Curve& c, std::vector<float>& t)
@@ -28,26 +28,46 @@ void CurveBank::set (int e, int lane, int p, const Curve& c)
     ++version;
 }
 
-void CurveBank::resetToDefaults()
+void CurveBank::resetSlot (int s, int type)
 {
-    for (int e = 0; e < NumEffects; ++e)
+    for (int p = 0; p < kNumPatterns; ++p)
+    {
+        auto preset = defaultPattern (juce::jmax (0, type), p);
+        set (s, kLaneMain, p, preset.main);
+        set (s, kLaneMix, p, preset.mix ? *preset.mix : Curve::flat (1.0f));
+    }
+}
+
+void CurveBank::copySlot (int from, int to)
+{
+    if (from == to) return;
+    for (int l = 0; l < kNumLanes; ++l)
+        for (int p = 0; p < kNumPatterns; ++p)
+            set (to, l, p, get (from, l, p));
+}
+
+void CurveBank::swapSlots (int a, int b)
+{
+    if (a == b) return;
+    for (int l = 0; l < kNumLanes; ++l)
         for (int p = 0; p < kNumPatterns; ++p)
         {
-            auto preset = defaultPattern (e, p);
-            set (e, kLaneMain, p, preset.main);
-            set (e, kLaneMix, p, preset.mix ? *preset.mix : Curve::flat (1.0f));
+            const Curve ca = get (a, l, p), cb = get (b, l, p);
+            set (a, l, p, cb);
+            set (b, l, p, ca);
         }
 }
 
 juce::ValueTree CurveBank::toValueTree() const
 {
     juce::ValueTree v ("CURVES");
-    for (int e = 0; e < NumEffects; ++e)
+    v.setProperty ("format", 2, nullptr);
+    for (int e = 0; e < kNumSlots; ++e)
         for (int l = 0; l < kNumLanes; ++l)
             for (int p = 0; p < kNumPatterns; ++p)
             {
                 juce::ValueTree c ("C");
-                c.setProperty ("fx", effectInfo (e).key, nullptr);
+                c.setProperty ("slot", e, nullptr);
                 c.setProperty ("lane", l, nullptr);
                 c.setProperty ("pattern", p, nullptr);
                 c.setProperty ("pts", get (e, l, p).toString(), nullptr);
@@ -61,13 +81,23 @@ void CurveBank::fromValueTree (const juce::ValueTree& v)
     if (! v.isValid()) return;
     for (auto c : v)
     {
-        const auto key = c.getProperty ("fx").toString();
-        int e = -1;
-        for (int i = 0; i < NumEffects; ++i)
-            if (key == effectInfo (i).key) e = i;
+        const int e = c.getProperty ("slot", -1);
         const int l = c.getProperty ("lane");
         const int p = c.getProperty ("pattern");
-        if (e < 0 || l < 0 || l >= kNumLanes || p < 0 || p >= kNumPatterns) continue;
+        if (e < 0 || e >= kNumSlots || l < 0 || l >= kNumLanes || p < 0 || p >= kNumPatterns) continue;
+        set (e, l, p, Curve::fromString (c.getProperty ("pts").toString()));
+    }
+}
+
+void CurveBank::fromLegacyValueTree (const juce::ValueTree& v, std::function<int (const juce::String&)> slotForKey)
+{
+    if (! v.isValid()) return;
+    for (auto c : v)
+    {
+        const int e = slotForKey (c.getProperty ("fx").toString());
+        const int l = c.getProperty ("lane");
+        const int p = c.getProperty ("pattern");
+        if (e < 0 || e >= kNumSlots || l < 0 || l >= kNumLanes || p < 0 || p >= kNumPatterns) continue;
         set (e, l, p, Curve::fromString (c.getProperty ("pts").toString()));
     }
 }

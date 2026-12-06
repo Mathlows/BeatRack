@@ -84,7 +84,7 @@ float CurveEditor::snapX (float x) const
 float CurveEditor::snapY (float y) const
 {
     y = juce::jlimit (0.0f, 1.0f, y);
-    return snap ? std::round (y * 8.0f) / 8.0f : y;
+    return snap ? std::round (y * (float) gridY) / (float) gridY : y;
 }
 
 int CurveEditor::hitPoint (juce::Point<float> pos) const
@@ -123,21 +123,50 @@ int CurveEditor::hitBend (juce::Point<float> pos) const
 //==============================================================================
 juce::String CurveEditor::topLabel() const
 {
-    if (lane == kLaneMix) return effect == Time ? "Volume 100 %" : "Wet 100 %";
-    if (auto* p = proc.apvts.getParameter (pid (effect, "max"))) return p->getCurrentValueAsText();
-    return u8s (effectInfo (effect).laneTop);
+    if (lane == kLaneMix) return type() == Time ? "Volume 100 %" : "Wet 100 %";
+    if (specIndex (type(), "max") >= 0)
+        if (auto* p = proc.apvts.getParameter (proc.spid (effect, "max"))) return p->getCurrentValueAsText();
+    return u8s (effectInfo (type()).laneTop);
 }
 
 juce::String CurveEditor::bottomLabel() const
 {
-    if (lane == kLaneMix) return effect == Time ? "Volume 0 %" : "Dry";
-    if (auto* p = proc.apvts.getParameter (pid (effect, "min"))) return p->getCurrentValueAsText();
-    return u8s (effectInfo (effect).laneBottom);
+    if (lane == kLaneMix) return type() == Time ? "Volume 0 %" : "Dry";
+    if (specIndex (type(), "min") >= 0)
+        if (auto* p = proc.apvts.getParameter (proc.spid (effect, "min"))) return p->getCurrentValueAsText();
+    return u8s (effectInfo (type()).laneBottom);
+}
+
+void CurveEditor::paintScope (juce::Graphics& g, juce::Rectangle<float> a, juce::Colour colour) const
+{
+    if (proc.scope.slot.load() != effect) return;
+    constexpr int n = BeatRackProcessor::kScopeBins;
+    const float mid = a.getCentreY(), half = a.getHeight() * 0.5f;
+    auto draw = [&] (const std::array<std::atomic<float>, n>& bins, juce::Colour c) {
+        juce::Path p;
+        p.startNewSubPath (a.getX(), mid);
+        for (int i = 0; i < n; ++i)
+        {
+            const float v = juce::jmin (1.0f, bins[(size_t) i].load());
+            p.lineTo (a.getX() + a.getWidth() * ((float) i + 0.5f) / (float) n, mid - v * half);
+        }
+        p.lineTo (a.getRight(), mid);
+        for (int i = n - 1; i >= 0; --i)
+        {
+            const float v = juce::jmin (1.0f, bins[(size_t) i].load());
+            p.lineTo (a.getX() + a.getWidth() * ((float) i + 0.5f) / (float) n, mid + v * half);
+        }
+        p.closeSubPath();
+        g.setColour (c);
+        g.fillPath (p);
+    };
+    draw (proc.scope.in, juce::Colours::white.withAlpha (0.10f));
+    draw (proc.scope.out, colour.withAlpha (0.22f));
 }
 
 void CurveEditor::paint (juce::Graphics& g)
 {
-    const auto colour = juce::Colour (effectInfo (effect).colour);
+    const auto colour = juce::Colour (effectInfo (type()).colour);
     auto bounds = getLocalBounds().toFloat();
     g.setColour (col::panel);
     g.fillRoundedRectangle (bounds, 8.0f);
@@ -152,12 +181,15 @@ void CurveEditor::paint (juce::Graphics& g)
         g.setColour (major ? col::line.brighter (0.25f) : col::line);
         g.drawVerticalLine ((int) x, a.getY(), a.getBottom());
     }
-    for (int j = 0; j <= 8; ++j)
+    for (int j = 0; j <= gridY; ++j)
     {
-        const float y = a.getBottom() - a.getHeight() * (float) j / 8.0f;
-        g.setColour (j % 4 == 0 ? col::line.brighter (0.25f) : col::line.withAlpha (0.6f));
+        const float y = a.getBottom() - a.getHeight() * (float) j / (float) gridY;
+        const bool major = j == 0 || j == gridY || (j * 2) % gridY == 0;
+        g.setColour (major ? col::line.brighter (0.25f) : col::line.withAlpha (0.6f));
         g.drawHorizontalLine ((int) y, a.getX(), a.getRight());
     }
+
+    if (showScope) paintScope (g, a, colour);
 
     // Courbe
     juce::Path p;
@@ -225,11 +257,11 @@ void CurveEditor::paint (juce::Graphics& g)
     }
 
     // Trans : paliers (valeurs rythmiques)
-    if (effect == Trans && lane == kLaneMain)
+    if (type() == Trans && lane == kLaneMain)
     {
         const auto& divs = divisions();
-        const int il = (int) proc.apvts.getRawParameterValue (pid (Trans, "long"))->load();
-        const int is = (int) proc.apvts.getRawParameterValue (pid (Trans, "short"))->load();
+        const int il = juce::roundToInt (proc.slotValue (effect, "long"));
+        const int is = juce::roundToInt (proc.slotValue (effect, "short"));
         const double lb = divs[(size_t) juce::jlimit (0, (int) divs.size() - 1, il)].beats;
         const double sb = juce::jmin (lb, divs[(size_t) juce::jlimit (0, (int) divs.size() - 1, is)].beats);
         int steps = 1;
@@ -263,13 +295,13 @@ void CurveEditor::paint (juce::Graphics& g)
     g.drawText ("Pattern " + juce::String (getPattern() + 1) + (lane == kLaneMix ? "  -  MIX" : ""),
                 a.withHeight (16.0f).translated (-6.0f, 2.0f), juce::Justification::topRight);
 
-    if (lane == kLaneMix && proc.apvts.getRawParameterValue (pid (effect, "mixlane"))->load() < 0.5f)
+    if (lane == kLaneMix && proc.slotValue (effect, "mixlane") < 0.5f)
     {
         g.setColour (col::bg.withAlpha (0.55f));
         g.fillRect (a);
         g.setColour (col::text);
         g.setFont (juce::FontOptions (15.0f));
-        g.drawText (u8s (effect == Time ? "Courbe Volume désactivée : coche \"Volume lane\" pour l'utiliser"
+        g.drawText (u8s (type() == Time ? "Courbe Volume désactivée : coche \"Volume lane\" pour l'utiliser"
                                      : "Mix lane désactivée : active \"Mix lane\" pour l'utiliser"), a, juce::Justification::centred);
     }
 }

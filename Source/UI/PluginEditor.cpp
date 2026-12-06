@@ -10,7 +10,7 @@ const char* description (int e)
     switch (e)
     {
         case Volume:    return "Gain piloté par la courbe : gate, trance gate, ducking, coupures.";
-        case Filter:    return "Filtre LP / HP / BP : la courbe balaie la fréquence entre Cutoff min et Cutoff max.";
+        case Filter:    return "Filtre (LP, HP, BP, Notch, 24 dB, Comb, Flanger, Phaser) : la courbe balaie la fréquence entre Cutoff min et max. Reso / Fdbk = résonance ou réinjection.";
         case Pan:       return "Auto-pan : la courbe place le son entre Min (gauche) et Max (droite).";
         case Width:     return "Largeur stéréo : 0 % = mono, 100 % = normal, 200 % = élargi.";
         case Stutter:   return "Beat repeat : au-dessus du milieu, la tranche (Slice) est capturée puis répétée. Roll ON : plus c'est haut, plus c'est court.";
@@ -29,6 +29,7 @@ const char* description (int e)
 
 const char* kToolNames[] = { "Points", "Step", "Rampe /", "Rampe \\", "Triangle" };
 const int kGrids[] = { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64 };
+const int kGridsY[] = { 1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32 };
 } // namespace
 
 //==============================================================================
@@ -42,14 +43,15 @@ void MidiMapOverlay::paint (juce::Graphics& g)
     g.setFont (juce::FontOptions (13.5f));
     g.setColour (col::textDim);
     g.drawFittedText (u8s ("Dans Ableton : sur une piste MIDI, \"MIDI To\" = la piste qui contient BeatRack, puis \"BeatRack\".\n"
-                      "La note choisit l'effet, l'octave choisit le pattern. Avec Trigger = MIDI, l'effet ne joue que pendant la note.\n"
-                      "En mode Trig / Env, chaque note redémarre la courbe. Notes C-2..B-2 : relance sans changer de pattern. Trans : octave C8. Time : octave C-1."),
+                      "La note choisit l'onglet (C = 1er onglet, C# = 2e...), l'octave choisit le pattern. Avec Trigger = MIDI, l'effet ne joue que pendant la note.\n"
+                      "En mode Trig / Env, chaque note redémarre la courbe. Notes sous C0 : relance sans changer de pattern. Si tu déplaces un onglet, sa note change."),
                       r.removeFromTop (64), juce::Justification::topLeft, 3);
     r.removeFromTop (10);
 
     static const char* notes[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-    const int rowH = juce::jmin (26, r.getHeight() / (NumEffects + 1));
-    const int firstW = 130;
+    const auto slots = proc.visibleSlots();
+    const int rowH = juce::jmin (26, r.getHeight() / (kNumSlots + 2));
+    const int firstW = 150;
     const int colW = (r.getWidth() - firstW) / kNumPatterns;
     auto header = r.removeFromTop (rowH);
     header.removeFromLeft (firstW);
@@ -57,16 +59,17 @@ void MidiMapOverlay::paint (juce::Graphics& g)
     for (int p = 0; p < kNumPatterns; ++p)
         g.drawText ("Pattern " + juce::String (p + 1), header.removeFromLeft (colW), juce::Justification::centred);
 
-    for (int e = 0; e < NumEffects; ++e)
+    for (int pos = 0; pos < (int) slots.size(); ++pos)
     {
+        const int sl = slots[(size_t) pos];
+        const int t = proc.getSlotType (sl);
         auto row = r.removeFromTop (rowH);
-        if (e % 2 == 0) { g.setColour (col::panel); g.fillRect (row); }
-        g.setColour (juce::Colour (effectInfo (e).colour));
-        g.drawText (effectInfo (e).name, row.removeFromLeft (firstW).withTrimmedLeft (8), juce::Justification::centredLeft);
+        if (pos % 2 == 0) { g.setColour (col::panel); g.fillRect (row); }
+        g.setColour (juce::Colour (effectInfo (t).colour));
+        g.drawText (juce::String (pos + 1) + ". " + proc.slotName (sl), row.removeFromLeft (firstW).withTrimmedLeft (8), juce::Justification::centredLeft);
         g.setColour (col::text);
         for (int p = 0; p < kNumPatterns; ++p)
-            g.drawText (e == Trans ? noteName (kTransFirstNote + p) : e == Time ? noteName (kTimeFirstNote + p) : juce::String (notes[e]) + juce::String (p),
-                        row.removeFromLeft (colW), juce::Justification::centred);
+            g.drawText (juce::String (notes[pos]) + juce::String (p), row.removeFromLeft (colW), juce::Justification::centred);
     }
     g.setColour (col::textDim);
     g.drawText ("(noms de notes d'Ableton : C3 = note 60)  -  clic pour fermer", r.removeFromTop (24), juce::Justification::centredLeft);
@@ -139,21 +142,41 @@ BeatRackEditor::BeatRackEditor (BeatRackProcessor& p)
                             "poignée ronde au milieu d'un segment = courbure. Alt = sans grille."));
     toolBtns[1].setTooltip ("Peindre des marches sur la grille");
 
-    addAndMakeVisible (gridMinus);
-    addAndMakeVisible (gridPlus);
-    addAndMakeVisible (gridLabel);
-    gridLabel.setJustificationType (juce::Justification::centred);
-    gridLabel.setFont (juce::FontOptions (13.0f));
+    for (auto* c : { (juce::Component*) &gridMinus, (juce::Component*) &gridPlus, (juce::Component*) &gridLabel,
+                     (juce::Component*) &gridYMinus, (juce::Component*) &gridYPlus, (juce::Component*) &gridYLabel })
+        addAndMakeVisible (c);
+    for (auto* l : { &gridLabel, &gridYLabel })
+    {
+        l->setJustificationType (juce::Justification::centred);
+        l->setFont (juce::FontOptions (13.0f));
+    }
     auto stepGrid = [this] (int dir) {
         int idx = 0;
         for (int i = 0; i < (int) std::size (kGrids); ++i) if (kGrids[i] == curve.getGrid()) idx = i;
         idx = juce::jlimit (0, (int) std::size (kGrids) - 1, idx + dir);
         curve.setGrid (kGrids[idx]);
-        gridLabel.setText ("Grid " + juce::String (kGrids[idx]), juce::dontSendNotification);
+        gridLabel.setText ("X " + juce::String (kGrids[idx]), juce::dontSendNotification);
+    };
+    auto stepGridY = [this] (int dir) {
+        int idx = 0;
+        for (int i = 0; i < (int) std::size (kGridsY); ++i) if (kGridsY[i] == curve.getGridY()) idx = i;
+        idx = juce::jlimit (0, (int) std::size (kGridsY) - 1, idx + dir);
+        curve.setGridY (kGridsY[idx]);
+        gridYLabel.setText ("Y " + juce::String (kGridsY[idx]), juce::dontSendNotification);
     };
     gridMinus.onClick = [stepGrid] { stepGrid (-1); };
     gridPlus.onClick = [stepGrid] { stepGrid (1); };
-    gridLabel.setText ("Grid " + juce::String (curve.getGrid()), juce::dontSendNotification);
+    gridYMinus.onClick = [stepGridY] { stepGridY (-1); };
+    gridYPlus.onClick = [stepGridY] { stepGridY (1); };
+    gridLabel.setText ("X " + juce::String (curve.getGrid()), juce::dontSendNotification);
+    gridYLabel.setText ("Y " + juce::String (curve.getGridY()), juce::dontSendNotification);
+    gridLabel.setTooltip (u8s ("Grille horizontale (temps) : nombre de cases"));
+    gridYLabel.setTooltip (u8s ("Grille verticale (valeurs) : nombre de paliers"));
+
+    addAndMakeVisible (scopeBtn);
+    scopeBtn.setToggleState (true, juce::dontSendNotification);
+    scopeBtn.onClick = [this] { curve.setShowScope (scopeBtn.getToggleState()); };
+    scopeBtn.setTooltip (u8s ("Oscilloscope sous la courbe : gris = son entrant, couleur = son après l'effet"));
 
     addAndMakeVisible (snapBtn);
     snapBtn.setToggleState (true, juce::dontSendNotification);
@@ -189,7 +212,7 @@ BeatRackEditor::BeatRackEditor (BeatRackProcessor& p)
     setResizeLimits (960, 620, 1900, 1200);
     setSize (1120, 700);
 
-    selectEffect (proc.uiEffect.load());
+    selectEffect (proc.uiSlot.load());
     startTimerHz (15);
 }
 
@@ -205,16 +228,19 @@ BeatRackEditor::~BeatRackEditor()
 //==============================================================================
 void BeatRackEditor::selectEffect (int e)
 {
-    effect = juce::jlimit (0, NumEffects - 1, e);
-    proc.uiEffect = effect;
+    const auto vis = proc.visibleSlots();
+    if (std::find (vis.begin(), vis.end(), e) == vis.end()) e = vis.empty() ? 0 : vis.front();
+    effect = e;
+    shownType = proc.getSlotType (effect);
+    proc.uiSlot = effect;
     tabs.setSelected (effect);
-    lnf.accent = juce::Colour (effectInfo (effect).colour);
+    lnf.accent = juce::Colour (effectInfo (type()).colour);
 
     mixLaneAtt.reset();
-    mixLaneAtt = std::make_unique<ButtonAttachment> (proc.apvts, pid (effect, "mixlane"), mixLaneToggle);
+    mixLaneAtt = std::make_unique<ButtonAttachment> (proc.apvts, slotPid (effect, "mixlane"), mixLaneToggle);
 
-    laneMix.setButtonText (effect == Time ? "Volume" : "Mix");
-    mixLaneToggle.setButtonText (effect == Time ? "Volume lane" : "Mix lane");
+    laneMix.setButtonText (type() == Time ? "Volume" : "Mix");
+    mixLaneToggle.setButtonText (type() == Time ? "Volume lane" : "Mix lane");
     curve.setTarget (effect, lane);
     buildControls();
     refreshPresetLabels();
@@ -230,7 +256,7 @@ void BeatRackEditor::setLane (int l)
     laneMix.setToggleState (lane == kLaneMix, juce::dontSendNotification);
 }
 
-void BeatRackEditor::addControl (const juce::String& paramId, const juce::String& label, ParamKind kind)
+void BeatRackEditor::addControl (const juce::String& paramId, const juce::String& label, ParamKind kind, const SpecDef* spec)
 {
     Control c;
     c.label = std::make_unique<juce::Label> (juce::String(), label);
@@ -238,24 +264,41 @@ void BeatRackEditor::addControl (const juce::String& paramId, const juce::String
     c.label->setFont (juce::FontOptions (12.0f));
     c.label->setColour (juce::Label::textColourId, col::textDim);
     addAndMakeVisible (*c.label);
+    auto* param = proc.apvts.getParameter (paramId);
+    jassert (param != nullptr);
 
     if (kind == ParamKind::Float)
     {
         auto s = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
         s->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 16);
-        s->setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (effectInfo (effect).colour));
+        s->setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (effectInfo (type()).colour));
         s->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         addAndMakeVisible (*s);
         c.sa = std::make_unique<SliderAttachment> (proc.apvts, paramId, *s);
+        if (spec != nullptr) s->setDoubleClickReturnValue (true, spec->toNorm (spec->def));
         c.comp = std::move (s);
     }
     else if (kind == ParamKind::Choice)
     {
         auto b = std::make_unique<juce::ComboBox>();
-        if (auto* p = dynamic_cast<juce::AudioParameterChoice*> (proc.apvts.getParameter (paramId)))
-            b->addItemList (p->choices, 1);
         addAndMakeVisible (*b);
-        c.ca = std::make_unique<ComboAttachment> (proc.apvts, paramId, *b);
+        if (spec != nullptr)
+        {
+            // paramètre générique : index <-> valeur normalisée selon le type de l'effet
+            b->addItemList (spec->choices, 1);
+            auto* box = b.get();
+            c.pa = std::make_unique<juce::ParameterAttachment> (*param, [box, spec] (float v) {
+                box->setSelectedItemIndex (juce::roundToInt (spec->fromNorm (v)), juce::dontSendNotification);
+            });
+            auto* att = c.pa.get();
+            box->onChange = [box, att, spec] { att->setValueAsCompleteGesture (spec->toNorm ((float) box->getSelectedItemIndex())); };
+            c.pa->sendInitialUpdate();
+        }
+        else
+        {
+            if (auto* p = dynamic_cast<juce::AudioParameterChoice*> (param)) b->addItemList (p->choices, 1);
+            c.ca = std::make_unique<ComboAttachment> (proc.apvts, paramId, *b);
+        }
         c.comp = std::move (b);
         c.wide = true;
     }
@@ -272,23 +315,26 @@ void BeatRackEditor::addControl (const juce::String& paramId, const juce::String
 void BeatRackEditor::buildControls()
 {
     controls.clear();
-    addControl (pid (effect, "rate"), "Rate", ParamKind::Choice);
-    addControl (pid (effect, "mode"), "Mode", ParamKind::Choice);
-    addControl (pid (effect, "trigger"), "Trigger", ParamKind::Choice);
-    addControl (pid (effect, "smooth"), "Smooth", ParamKind::Float);
-    addControl (pid (effect, "mix"), effect == Echo || effect == Reverb ? "Wet" : "Mix", ParamKind::Float);
-    for (auto& sp : specificParams (effect))
-        addControl (pid (effect, sp.id), sp.label, sp.kind);
+    const int t = type();
+    addControl (slotPid (effect, "rate"), "Rate", ParamKind::Choice);
+    addControl (slotPid (effect, "mode"), "Mode", ParamKind::Choice);
+    addControl (slotPid (effect, "trigger"), "Trigger", ParamKind::Choice);
+    addControl (slotPid (effect, "smooth"), "Smooth", ParamKind::Float);
+    addControl (slotPid (effect, "mix"), t == Echo || t == Reverb ? "Wet" : "Mix", ParamKind::Float);
+    const auto& defs = specDefs (t);
+    for (int k = 0; k < (int) defs.size(); ++k)
+        addControl (genericPid (effect, k), defs[(size_t) k].label, defs[(size_t) k].kind, &defs[(size_t) k]);
 
-    if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (controls[1].comp.get())) t->setTooltip (u8s ("Sync : calé sur le morceau.  Trig : redémarre à chaque note MIDI et boucle.  Env : une seule fois par note."));
-    if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (controls[2].comp.get())) t->setTooltip (u8s ("Always : toujours actif.  MIDI : actif seulement pendant les notes MIDI de cet effet."));
+    if (overlay.isVisible()) overlay.toFront (false);
+    if (auto* tt = dynamic_cast<juce::SettableTooltipClient*> (controls[1].comp.get())) tt->setTooltip (u8s ("Sync : calé sur le morceau.  Trig : redémarre à chaque note MIDI et boucle.  Env : une seule fois par note."));
+    if (auto* tt = dynamic_cast<juce::SettableTooltipClient*> (controls[2].comp.get())) tt->setTooltip (u8s ("Always : toujours actif.  MIDI : actif seulement pendant les notes MIDI de cet onglet."));
 }
 
 void BeatRackEditor::showShapesMenu()
 {
     juce::PopupMenu m;
-    m.addSectionHeader (juce::String (effectInfo (effect).name) + " presets");
-    const auto& fxp = effectPresets (effect);
+    m.addSectionHeader (juce::String (effectInfo (type()).name) + " presets");
+    const auto& fxp = effectPresets (type());
     for (int i = 0; i < (int) fxp.size(); ++i)
         m.addItem (1 + i, fxp[(size_t) i].name + (fxp[(size_t) i].mix ? "  (+ mix)" : ""));
     m.addSeparator();
@@ -299,14 +345,14 @@ void BeatRackEditor::showShapesMenu()
 
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&shapesBtn), [this] (int id) {
         if (id <= 0) return;
-        const ShapePreset& p = id >= 1000 ? genericPresets()[(size_t) (id - 1000)] : effectPresets (effect)[(size_t) (id - 1)];
+        const ShapePreset& p = id >= 1000 ? genericPresets()[(size_t) (id - 1000)] : effectPresets (type())[(size_t) (id - 1)];
         if (lane == kLaneMain)
         {
             curve.apply (p.main);
             if (p.mix)
             {
                 proc.curves.set (effect, kLaneMix, proc.getCurrentPattern (effect), *p.mix);
-                if (auto* prm = proc.apvts.getParameter (pid (effect, "mixlane"))) prm->setValueNotifyingHost (1.0f);
+                proc.setSlotValue (effect, "mixlane", 1.0f);
             }
         }
         else
@@ -319,7 +365,7 @@ void BeatRackEditor::showShapesMenu()
 Curve BeatRackEditor::neutralCurve() const
 {
     if (lane == kLaneMix) return Curve::flat (1.0f);
-    switch (effect)
+    switch (type())
     {
         case Pan: case Width: case Pitch: return Curve::flat (0.5f);
         case Stutter: case Scratch: case Reverse: case Crush: case Echo: case Reverb: case Trans: case Time: return Curve::flat (0.0f);
@@ -338,6 +384,11 @@ void BeatRackEditor::timerCallback()
     laneMix.setToggleState (lane == kLaneMix, juce::dontSendNotification);
     pasteBtn.setEnabled (clipboard.has_value());
     if (proc.isLookaheadActive() != shownLatency) { shownLatency = proc.isLookaheadActive(); repaint(); }
+    {
+        const auto vis = proc.visibleSlots();
+        if (std::find (vis.begin(), vis.end(), effect) == vis.end() || proc.getSlotType (effect) != shownType)
+            selectEffect (effect);   // slot retiré ou type remplacé (preset, menu, hôte)
+    }
     if (proc.presetNames.version.load() != lastPresetVersion || effect != lastPresetEffect) refreshPresetLabels();
 }
 
@@ -349,7 +400,7 @@ void BeatRackEditor::refreshPresetLabels()
     const auto g = presets.currentGlobal();
     gName.setButtonText ((g.isEmpty() ? u8s ("(sans preset)") : g) + juce::String::fromUTF8 (" \xe2\x96\xbe"));
     const auto f = presets.currentEffect (effect);
-    fxPresetBtn.setButtonText (juce::String (effectInfo (effect).name) + " : " + (f.isEmpty() ? u8s ("(sans preset)") : f)
+    fxPresetBtn.setButtonText (juce::String (effectInfo (type()).name) + " : " + (f.isEmpty() ? u8s ("(sans preset)") : f)
                                + juce::String::fromUTF8 (" \xe2\x96\xbe"));
     curve.setTarget (effect, lane);
     repaint();
@@ -402,13 +453,13 @@ void BeatRackEditor::saveEffectAs()
     const int e = effect;
     auto current = presets.currentEffect (e);
     if (current == u8s ("Défaut")) current.clear();
-    askName (u8s ("Enregistrer le preset ") + effectInfo (e).name, current, [this, e] (juce::String name) {
+    askName (u8s ("Enregistrer le preset ") + effectInfo (type()).name, current, [this, e] (juce::String name) {
         auto doSave = [this, e, name] {
             if (! presets.saveEffect (e, name))
                 juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle ("Erreur").withMessage (u8s ("Impossible d'écrire le preset.")).withButton ("OK"), nullptr);
             refreshPresetLabels();
         };
-        if (PresetManager::effectDir (e).getChildFile (name + ".brfx").existsAsFile())
+        if (PresetManager::effectDir (proc.getSlotType (e)).getChildFile (name + ".brfx").existsAsFile())
             confirm ("Remplacer ?", u8s ("Le preset « ") + name + u8s (" » existe déjà."), "Remplacer", doSave);
         else
             doSave();
@@ -458,13 +509,13 @@ void BeatRackEditor::showEffectMenu()
     const auto list = presets.effectList (e);
     const auto current = presets.currentEffect (e);
     juce::PopupMenu m;
-    m.addSectionHeader (juce::String (effectInfo (e).name) + u8s (" : usine"));
+    m.addSectionHeader (juce::String (effectInfo (type()).name) + u8s (" : usine"));
     bool userHeader = false;
     int currentUser = -1;
     for (int i = 0; i < (int) list.size(); ++i)
     {
         const auto& en = list[(size_t) i];
-        if (! en.factory && ! userHeader) { m.addSeparator(); m.addSectionHeader ("Mes presets " + juce::String (effectInfo (e).name)); userHeader = true; }
+        if (! en.factory && ! userHeader) { m.addSeparator(); m.addSectionHeader ("Mes presets " + juce::String (effectInfo (type()).name)); userHeader = true; }
         m.addItem (1 + i, en.name, true, en.name == current);
         if (! en.factory && en.name == current) currentUser = i;
     }
@@ -486,7 +537,12 @@ void BeatRackEditor::showEffectMenu()
                 refreshPresetLabels();
             });
         }
-        else if (id == 9003) { PresetManager::effectDir (e).createDirectory(); PresetManager::effectDir (e).revealToUser(); }
+        else if (id == 9003)
+        {
+            const auto dir = PresetManager::effectDir (proc.getSlotType (e));
+            dir.createDirectory();
+            dir.revealToUser();
+        }
     });
 }
 
@@ -509,12 +565,15 @@ void BeatRackEditor::paint (juce::Graphics& g)
 
     // Effet affiché + description, juste au-dessus des contrôles
     auto d = descArea;
-    g.setColour (juce::Colour (effectInfo (effect).colour));
+    g.setColour (juce::Colour (effectInfo (type()).colour));
     g.setFont (juce::FontOptions (13.5f, juce::Font::bold));
-    g.drawText (effectInfo (effect).name, d.removeFromLeft (90), juce::Justification::centredLeft);
+    g.drawText (proc.slotName (effect), d.removeFromLeft (90), juce::Justification::centredLeft);
+    g.setColour (col::textDim.withAlpha (0.7f));
+    g.setFont (juce::FontOptions (11.5f));
+    g.drawText ("Automation : slot " + juce::String (effect + 1), d.removeFromRight (130), juce::Justification::centredRight);
     g.setColour (col::textDim);
     g.setFont (juce::FontOptions (12.5f));
-    g.drawFittedText (u8s (description (effect)), d, juce::Justification::centredLeft, 1);
+    g.drawFittedText (u8s (description (type())), d, juce::Justification::centredLeft, 1);
 
     g.setColour (col::panel);
     g.fillRoundedRectangle (controlsArea.toFloat(), 8.0f);
@@ -565,11 +624,17 @@ void BeatRackEditor::resized()
     auto row2 = r.removeFromTop (30);
     for (auto& b : toolBtns) { b.setBounds (row2.removeFromLeft (74)); row2.removeFromLeft (3); }
     row2.removeFromLeft (14);
-    gridMinus.setBounds (row2.removeFromLeft (28));
-    gridLabel.setBounds (row2.removeFromLeft (70));
-    gridPlus.setBounds (row2.removeFromLeft (28));
+    gridMinus.setBounds (row2.removeFromLeft (26));
+    gridLabel.setBounds (row2.removeFromLeft (44));
+    gridPlus.setBounds (row2.removeFromLeft (26));
+    row2.removeFromLeft (6);
+    gridYMinus.setBounds (row2.removeFromLeft (26));
+    gridYLabel.setBounds (row2.removeFromLeft (44));
+    gridYPlus.setBounds (row2.removeFromLeft (26));
     row2.removeFromLeft (6);
     snapBtn.setBounds (row2.removeFromLeft (60));
+    row2.removeFromLeft (4);
+    scopeBtn.setBounds (row2.removeFromLeft (64));
     shapesBtn.setBounds (row2.removeFromRight (90));
     row2.removeFromRight (12);
     shiftR.setBounds (row2.removeFromRight (30));
