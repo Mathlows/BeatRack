@@ -65,7 +65,7 @@ void EffectTabs::paint (juce::Graphics& g)
         static const char* notes[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
         g.setFont (juce::FontOptions (9.5f));
         g.setColour (col::textDim.withAlpha (0.7f));
-        g.drawText (e == Trans ? "C8" : notes[e], r.reduced (5.0f, 2.0f), juce::Justification::topRight);
+        g.drawText (e == Trans ? "C8" : e == Time ? "C-1" : notes[e], r.reduced (5.0f, 2.0f), juce::Justification::topRight);
     }
 
     if (dragging && dragFrom >= 0)

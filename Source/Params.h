@@ -8,10 +8,12 @@ inline juce::String u8s (const char* s) { return juce::String::fromUTF8 (s); }
 
 // L'ordre des IDs = la note MIDI dans l'octave (C = Volume ... B = Reverb).
 // Trans (13e effet) est sur l'octave du haut : C8 = pattern 1 ... G8 = pattern 8.
+// Time (14e effet) est sur l'octave C-1 : C-1 = pattern 1 ... G-1 = pattern 8.
 enum EffectId
 {
     Volume = 0, Filter, Pan, Width, Stutter, Scratch, Turntable, Reverse, Pitch, Crush, Echo, Reverb,
     Trans,
+    Time,
     NumEffects
 };
 
@@ -55,11 +57,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 // Notes MIDI : note % 12 = effet, (note - 24) / 12 = pattern (C0..C7 dans Ableton).
 constexpr int kFirstPatternNote = 24;
 constexpr int kTransFirstNote = 120;   // C8
+constexpr int kTimeFirstNote = 12;     // C-1
 
 // Renvoie l'effet et le pattern (-1 = pas de changement) d'une note MIDI
 inline void noteToEffect (int note, int& effect, int& pattern)
 {
     if (note >= kTransFirstNote) { effect = Trans; pattern = note - kTransFirstNote; return; }
+    if (note >= kTimeFirstNote && note < kTimeFirstNote + kNumPatterns) { effect = Time; pattern = note - kTimeFirstNote; return; }
     effect = note % 12;
     pattern = note >= kFirstPatternNote ? (note - kFirstPatternNote) / 12 : -1;
     if (pattern >= kNumPatterns) pattern = -1;

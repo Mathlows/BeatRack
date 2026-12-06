@@ -4,7 +4,7 @@ Multi-effet VST3 (+ AU sur Mac) pensé pour les **edits DJ** et les **acap out**
 Inspiré du principe de ShaperBox : chaque effet est piloté par sa propre courbe dessinée,
 avec un éditeur de courbes façon LFO de Serum.
 
-## Les 13 effets
+## Les 14 effets
 
 | Note | Effet | La courbe pilote… |
 |---|---|---|
@@ -21,6 +21,7 @@ avec un éditeur de courbes façon LFO de Serum.
 | A# | **Echo**      | l'envoi dans un écho synchro (la queue continue : echo out). *Dry duck* coupe le son sec |
 | B  | **Reverb**    | l'envoi dans la reverb (la queue continue : reverb throw) |
 | C8…G8 | **Trans**  | coupe le son en rythme, façon DJM, calé sur la grille. La courbe choisit la valeur par paliers (bas = off, puis *Long* → *Short*). *Duty* = part ouverte, *Depth* = force de la coupe |
+| C-1…G-1 | **Time** | le décalage dans le passé, façon Gross Beat / TimeShaper (bas = live, haut = *Range* en arrière). Palier = repeat, rampe montante = ralenti (half speed), montée raide = reverse, descente = rattrapage accéléré. *Range = Rate* : la plage vaut la durée du cycle. La 2e courbe (*Volume*) règle le volume du son. Presets : half speed, repeat, tape stop, reverse et rewind du dernier temps… |
 
 ### Reverse « Sur place » et latence
 
@@ -86,7 +87,7 @@ L'ordre de la chaîne se change en **glissant les onglets**. La LED de l'onglet 
 
 La **note** choisit l'effet (C = Volume … B = Reverb, cf. tableau) et l'**octave** choisit le pattern :
 C0 = pattern 1 … C7 = pattern 8 (noms de notes d'Ableton, C3 = note 60).
-Les notes sous C0 relancent l'effet sans changer de pattern. **Trans** est sur l'octave du haut : C8 = pattern 1 … G8 = pattern 8. Le bouton **MIDI map** du plugin affiche le tableau complet.
+Les notes C-2…B-2 relancent l'effet sans changer de pattern. **Trans** est sur l'octave du haut (C8 = pattern 1 … G8 = pattern 8), **Time** sur l'octave C-1 (C-1 = pattern 1 … G-1 = pattern 8). Le bouton **MIDI map** du plugin affiche le tableau complet.
 
 Dans Ableton :
 

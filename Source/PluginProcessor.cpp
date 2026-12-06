@@ -364,6 +364,7 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             m.retrig = retrig[(size_t) e];
             m.wrapped = wrapped;
             m.ppq = ppqNow;
+            m.cycleBeats = b.lenBeats;
             fx[(size_t) e]->process (l, r, m);
         }
 

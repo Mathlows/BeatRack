@@ -17,6 +17,7 @@ struct Mod
     bool retrig = false;   // note MIDI reçue sur cet échantillon
     bool wrapped = false;  // la courbe vient de reboucler (début de cycle)
     double ppq = 0.0;      // position dans le morceau (en noires) de cet échantillon
+    double cycleBeats = 4.0; // longueur de la courbe (Rate), en noires
 
     float amount() const noexcept { return presence * mix * mixLane; }
 };

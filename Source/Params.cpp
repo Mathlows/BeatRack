@@ -16,6 +16,7 @@ static const EffectInfo kEffects[NumEffects] = {
     { "echo",      "Echo",      0xff667eea, "Send 100%",  "Send 0%" },
     { "reverb",    "Reverb",    0xffb794f4, "Send 100%",  "Send 0%" },
     { "trans",     "Trans",     0xfffc8181, "Court (Short)", "OFF" },
+    { "time",      "Time",      0xfff6ad55, "Range en arrière", "Live" },
 };
 
 juce::String noteName (int note)
@@ -81,6 +82,7 @@ const std::vector<SpecificParam>& specificParams (int e)
                           { "duck", "Dry duck", ParamKind::Float } },
         /* Trans     */ { { "long", "Long", ParamKind::Choice }, { "short", "Short", ParamKind::Choice },
                           { "duty", "Duty", ParamKind::Float }, { "depth", "Depth", ParamKind::Float } },
+        /* Time      */ { { "rangesync", "Range = Rate", ParamKind::Bool }, { "range", "Range", ParamKind::Choice } },
     };
     return p[juce::jlimit (0, NumEffects - 1, e)];
 }
@@ -215,6 +217,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
                 grp->addChild (std::make_unique<APC> (P (e, "short"), nm (e, "Short"), divs, divisionIndex ("1/32")));
                 grp->addChild (std::make_unique<APF> (P (e, "duty"), nm (e, "Duty"), juce::NormalisableRange<float> (0.05f, 0.95f), 0.5f, percent()));
                 grp->addChild (std::make_unique<APF> (P (e, "depth"), nm (e, "Depth"), juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, percent()));
+                break;
+            case Time:
+                grp->addChild (std::make_unique<APB> (P (e, "rangesync"), nm (e, "Range = Rate"), true));
+                grp->addChild (std::make_unique<APC> (P (e, "range"), nm (e, "Range"), divs, divisionIndex ("1 bar")));
                 break;
             default: break;
         }

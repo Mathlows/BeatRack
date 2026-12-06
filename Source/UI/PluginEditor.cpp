@@ -21,6 +21,7 @@ const char* description (int e)
         case Crush:     return "Bitcrusher + downsample : la courbe dose l'intensité.";
         case Echo:      return "Écho synchro en envoi : la queue continue après la courbe (echo out). Dry duck coupe le son sec pendant l'envoi.";
         case Reverb:    return "Reverb en envoi : la courbe dose l'envoi, la queue continue (reverb throw).";
+        case Time:      return "Time (façon Gross Beat / TimeShaper) : courbe = décalage dans le passé. Palier = repeat, rampe = ralenti, montée rapide = reverse. 2e courbe = Volume.";
         case Trans:     return "Trans (DJM) : coupe le son en rythme sur la grille. La courbe choisit la valeur par paliers (bas = off, puis Long -> Short).";
         default:        return "";
     }
@@ -42,7 +43,7 @@ void MidiMapOverlay::paint (juce::Graphics& g)
     g.setColour (col::textDim);
     g.drawFittedText (u8s ("Dans Ableton : sur une piste MIDI, \"MIDI To\" = la piste qui contient BeatRack, puis \"BeatRack\".\n"
                       "La note choisit l'effet, l'octave choisit le pattern. Avec Trigger = MIDI, l'effet ne joue que pendant la note.\n"
-                      "En mode Trig / Env, chaque note redémarre la courbe. Les notes sous C0 déclenchent l'effet sans changer de pattern. Trans : octave C8."),
+                      "En mode Trig / Env, chaque note redémarre la courbe. Notes C-2..B-2 : relance sans changer de pattern. Trans : octave C8. Time : octave C-1."),
                       r.removeFromTop (64), juce::Justification::topLeft, 3);
     r.removeFromTop (10);
 
@@ -64,7 +65,7 @@ void MidiMapOverlay::paint (juce::Graphics& g)
         g.drawText (effectInfo (e).name, row.removeFromLeft (firstW).withTrimmedLeft (8), juce::Justification::centredLeft);
         g.setColour (col::text);
         for (int p = 0; p < kNumPatterns; ++p)
-            g.drawText (e == Trans ? noteName (kTransFirstNote + p) : juce::String (notes[e]) + juce::String (p),
+            g.drawText (e == Trans ? noteName (kTransFirstNote + p) : e == Time ? noteName (kTimeFirstNote + p) : juce::String (notes[e]) + juce::String (p),
                         row.removeFromLeft (colW), juce::Justification::centred);
     }
     g.setColour (col::textDim);
@@ -212,6 +213,8 @@ void BeatRackEditor::selectEffect (int e)
     mixLaneAtt.reset();
     mixLaneAtt = std::make_unique<ButtonAttachment> (proc.apvts, pid (effect, "mixlane"), mixLaneToggle);
 
+    laneMix.setButtonText (effect == Time ? "Volume" : "Mix");
+    mixLaneToggle.setButtonText (effect == Time ? "Volume lane" : "Mix lane");
     curve.setTarget (effect, lane);
     buildControls();
     refreshPresetLabels();
@@ -319,7 +322,7 @@ Curve BeatRackEditor::neutralCurve() const
     switch (effect)
     {
         case Pan: case Width: case Pitch: return Curve::flat (0.5f);
-        case Stutter: case Scratch: case Reverse: case Crush: case Echo: case Reverb: case Trans: return Curve::flat (0.0f);
+        case Stutter: case Scratch: case Reverse: case Crush: case Echo: case Reverb: case Trans: case Time: return Curve::flat (0.0f);
         default: return Curve::flat (1.0f);
     }
 }

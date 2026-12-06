@@ -87,13 +87,15 @@ public:
     void setFade (int samples) { fadeLen = juce::jmax (1, samples); }
     void jumpTo (double newDelay)
     {
+        // l'ancienne tête continue à SA vitesse pendant le fondu (pas de cassure de vitesse audible)
+        oldInc = delay - prevDelay;
         oldDelay = delay;
         delay = newDelay;
         prevDelay = newDelay;
         fade = fadeLen;
     }
-    void reset (double d = 0.0) { delay = prevDelay = oldDelay = d; fade = 0; }
-    void advance (double inc) { prevDelay = delay; delay += inc; oldDelay += inc; }
+    void reset (double d = 0.0) { delay = prevDelay = oldDelay = d; oldInc = 0.0; fade = 0; }
+    void advance (double inc) { prevDelay = delay; delay += inc; oldDelay += oldInc; }
     void clamp (double lo, double hi)
     {
         delay = juce::jlimit (lo, hi, delay);
@@ -145,7 +147,7 @@ private:
         }
     }
 
-    double oldDelay = 0.0, prevDelay = 0.0;
+    double oldDelay = 0.0, prevDelay = 0.0, oldInc = 0.0;
     int fade = 0, fadeLen = 256;
 };
 } // namespace br

@@ -123,14 +123,14 @@ int CurveEditor::hitBend (juce::Point<float> pos) const
 //==============================================================================
 juce::String CurveEditor::topLabel() const
 {
-    if (lane == kLaneMix) return "Wet 100 %";
+    if (lane == kLaneMix) return effect == Time ? "Volume 100 %" : "Wet 100 %";
     if (auto* p = proc.apvts.getParameter (pid (effect, "max"))) return p->getCurrentValueAsText();
     return u8s (effectInfo (effect).laneTop);
 }
 
 juce::String CurveEditor::bottomLabel() const
 {
-    if (lane == kLaneMix) return "Dry";
+    if (lane == kLaneMix) return effect == Time ? "Volume 0 %" : "Dry";
     if (auto* p = proc.apvts.getParameter (pid (effect, "min"))) return p->getCurrentValueAsText();
     return u8s (effectInfo (effect).laneBottom);
 }
@@ -269,7 +269,8 @@ void CurveEditor::paint (juce::Graphics& g)
         g.fillRect (a);
         g.setColour (col::text);
         g.setFont (juce::FontOptions (15.0f));
-        g.drawText (u8s ("Mix lane désactivée : active \"Mix lane\" pour l'utiliser"), a, juce::Justification::centred);
+        g.drawText (u8s (effect == Time ? "Courbe Volume désactivée : coche \"Volume lane\" pour l'utiliser"
+                                     : "Mix lane désactivée : active \"Mix lane\" pour l'utiliser"), a, juce::Justification::centred);
     }
 }
 

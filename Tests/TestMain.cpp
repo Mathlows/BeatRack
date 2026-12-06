@@ -259,6 +259,8 @@ static void testMidi (const juce::File& outDir)
     int fxId, pat;
     noteToEffect (121, fxId, pat);
     CHECK (fxId == Trans && pat == 1, "C#8 = Trans pattern 2");
+    noteToEffect (14, fxId, pat);
+    CHECK (fxId == Time && pat == 2, "D-1 = Time pattern 3");
     noteToEffect (55, fxId, pat);
     CHECK (fxId == Reverse && pat == 2, "G2 = Reverse pattern 3");
 
@@ -376,6 +378,67 @@ static void testNewFeatures (const juce::File& outDir)
         CHECK (hf / tot < 0.05, "scratch is not harsh");
         writeWav (out, sr, outDir.getChildFile ("33_scratch_sine.wav"));
     }
+    // Time : Repeat 1er temps -> les temps 2, 3, 4 rejouent le temps 1 ; Half speed ; Reverse
+    {
+        auto bestErr = [&] (const juce::AudioBuffer<float>& out, std::function<int (int)> srcOf, int from, int to) {
+            float e = 0.0f;
+            for (int t = from; t < to; t += 53) e = juce::jmax (e, std::abs (sampleAt (out, t) - sampleAt (in, srcOf (t))));
+            return e;
+        };
+        const int beat = (int) (sr * 0.5), bar = 4 * beat;
+        {
+            BeatRackProcessor p;
+            setParam (p, pid (Time, "on"), 1.0f);
+            setParam (p, pid (Time, "pattern"), 2.0f);   // Repeat 1er temps
+            auto out = render (p, in, sr);
+            const float e = bestErr (out, [&] (int t) { return t - beat; }, bar + beat + 2000, bar + 2 * beat - 2000);
+            const float e3 = bestErr (out, [&] (int t) { return t - 3 * beat; }, bar + 3 * beat + 2000, bar + 4 * beat - 2000);
+            CHECK (e < 1e-3f && e3 < 1e-3f, "time repeat replays beat 1 (err " << e << ", " << e3 << ")");
+            writeWav (out, sr, outDir.getChildFile ("34_time_repeat.wav"));
+        }
+        {
+            BeatRackProcessor p;
+            setParam (p, pid (Time, "on"), 1.0f);   // pattern 1 = Half speed
+            auto out = render (p, in, sr);
+            // à t (dans la 2e mesure), on entend la position bar + (t - bar) / 2
+            const float e = bestErr (out, [&] (int t) { return bar + (t - bar) / 2; }, bar + 4000, 2 * bar - 4000);
+            CHECK (e < 0.02f, "time half speed (err " << e << ")");
+            writeWav (out, sr, outDir.getChildFile ("35_time_halfspeed.wav"));
+        }
+        {
+            BeatRackProcessor p;
+            setParam (p, pid (Time, "on"), 1.0f);
+            setParam (p, pid (Time, "pattern"), 5.0f);   // Reverse dernier temps
+            auto out = render (p, in, sr);
+            const int t0 = bar + 3 * beat;
+            float e = 1.0f, eLate = 1.0f;
+            for (int d = -20; d < 300; ++d)   // miroir au sample près (le lissage décale le départ)
+            {
+                e = juce::jmin (e, bestErr (out, [&] (int t) { return 2 * t0 + d - t; }, t0 + 3000, t0 + beat - 3000));
+                eLate = juce::jmin (eLate, bestErr (out, [&] (int t) { return 2 * t0 + d - t; }, t0 + 8000, t0 + beat - 3000));
+            }
+            writeWav (out, sr, outDir.getChildFile ("36_time_reverse.wav"));
+            std::cout << "  time reverse err " << e << " (after 170 ms: " << eLate << ")\n";
+            CHECK (e < 1e-3f, "time reverse plays backwards (err " << e << ")");
+        }
+        // pas de clic sur les presets
+        juce::AudioBuffer<float> sine (2, (int) (sr * 6.0));
+        for (int i = 0; i < sine.getNumSamples(); ++i)
+            for (int c = 0; c < 2; ++c) sine.setSample (c, i, 0.4f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * i / sr));
+        for (int pat = 1; pat <= 8; ++pat)
+        {
+            BeatRackProcessor p;
+            setParam (p, pid (Time, "on"), 1.0f);
+            setParam (p, pid (Time, "pattern"), (float) pat);
+            auto out = render (p, sine, sr);
+            float m = 0.0f;
+            for (int i = 2; i < out.getNumSamples(); ++i)
+                m = juce::jmax (m, std::abs (out.getSample (0, i) - 2.0f * out.getSample (0, i - 1) + out.getSample (0, i - 2)));
+            std::cout << "  click Time p" << pat << "  " << juce::String (m, 4) << "\n";
+            CHECK (m < 0.03f, "time pattern " << pat << " clicks");
+        }
+    }
+
     // Lecture arrêtée : la courbe ne défile pas, pas de tête de lecture
     {
         BeatRackProcessor p;
@@ -525,7 +588,7 @@ static void screenshots (const juce::File& dir)
         }
     auto* editor = dynamic_cast<BeatRackEditor*> (ed.get());
     const int shots[][2] = { { Volume, 0 }, { Stutter, 0 }, { Turntable, 0 }, { Echo, 0 }, { Filter, 0 }, { Turntable, 1 },
-                             { Scratch, 0 }, { Reverse, 0 }, { Trans, 0 } };
+                             { Scratch, 0 }, { Reverse, 0 }, { Trans, 0 }, { Time, 0 } };
     int n = 0;
     for (auto& s : shots)
     {

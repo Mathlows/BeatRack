@@ -448,6 +448,68 @@ private:
 };
 
 //==============================================================================
+// Time (façon Gross Beat / TimeShaper) : la courbe = décalage dans le passé, son neutre.
+// Palier = repeat, rampe = ralenti, montée rapide = marche arrière. Les sauts sont des coupes en fondu.
+// La 2e courbe (mix lane) sert ici de courbe de Volume.
+class TimeFx : public Effect
+{
+public:
+    TimeFx (ParamReader p) : pSync (p.get ("rangesync")), pRange (p.get ("range")) {}
+    void prepare (double s) override
+    {
+        sr = s;
+        hist.prepare (40.0, s);
+        tap.setFade ((int) (s * 0.003));
+        velCoef = 1.0 - std::exp (-1.0 / (s * 0.0015));
+        posCoef = 1.0 - std::exp (-1.0 / (s * 0.003));
+        reset();
+    }
+    void reset() override { hist.clear(); pos = 0.0; vel = 0.0; lastRaw = 0.0; jumping = false; tap.reset(); }
+    void block (double s) override { spb = s; rangeSync = pSync->load() > 0.5f; rangeBeats = divBeats (pRange); }
+    void idle (float l, float r) override { hist.push (l, r); pos = 0.0; vel = 0.0; lastRaw = 0.0; jumping = false; tap.reset(); }
+    void process (float& l, float& r, const Mod& m) override
+    {
+        hist.push (l, r);
+        const double range = (rangeSync ? m.cycleBeats : rangeBeats) * spb;
+        const double raw = m.active ? juce::jlimit (0.0, hist.maxDelay(), (double) m.mainRaw * range) : 0.0;
+        // une vraie courbe ne dépasse jamais ~30x la vitesse normale : au-delà c'est une marche (coupe)
+        const double delta = raw - lastRaw;
+        const bool steep = std::abs (delta) > 24.0;
+        lastRaw = raw;
+        if (steep) jumping = true;
+        else if (jumping)
+        {
+            jumping = false;
+            pos = raw;
+            vel = 0.0;
+            tap.jumpTo (pos);
+        }
+        // On lisse la VITESSE (coins arrondis, ~1,5 ms) et on corrige l'écart de position :
+        // la tête suit la courbe exactement sur les rampes (pas de retard), sans "tic" aux changements de sens.
+        if (! jumping)
+        {
+            vel += (delta - vel) * velCoef;
+            pos += vel + (raw - pos) * posCoef;
+            tap.advance (pos - tap.delay);
+        }
+        else
+            tap.advance (1.0);
+        tap.clamp (0.0, hist.maxDelay());
+
+        float wl, wr;
+        tap.readAA (hist, wl, wr);
+        const float vol = m.mixLane;   // courbe Volume (lissée par Smooth)
+        blend (l, r, wl * vol, wr * vol, m.presence * m.mix);
+    }
+private:
+    std::atomic<float> *pSync, *pRange;
+    History hist;
+    XfadeTap tap;
+    double rangeBeats = 4.0, pos = 0.0, vel = 0.0, lastRaw = 0.0, velCoef = 0.01, posCoef = 0.007;
+    bool rangeSync = true, jumping = false;
+};
+
+//==============================================================================
 // Trans (façon DJM) : coupe le son en rythme, calé sur la grille du morceau.
 // La courbe choisit la valeur rythmique par paliers (bas = off, puis Long -> Short), comme les touches beat.
 class TransFx : public Effect
@@ -663,6 +725,7 @@ std::unique_ptr<Effect> createEffect (int id, juce::AudioProcessorValueTreeState
         case Echo:      return std::make_unique<EchoFx> (p);
         case Reverb:    return std::make_unique<ReverbFx> (p);
         case Trans:     return std::make_unique<TransFx> (p);
+        case Time:      return std::make_unique<TimeFx> (p);
         default:        jassertfalse; return nullptr;
     }
 }

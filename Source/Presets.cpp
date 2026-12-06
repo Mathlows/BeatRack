@@ -272,6 +272,16 @@ const std::vector<ShapePreset>& effectPresets (int e)
             sp ("1/32 dernier 1/8", window (0.875f, 1.0f, 0.9f, 0.0f)),
             sp ("Off", Curve::flat (0.0f)),
         },
+        /* Time (Range = Rate : 1 = un cycle entier en arrière) */ {
+            sp ("Half speed", Curve::fromList ({ { 0, 0, 0 }, { 1, 0.5f, 0 } })),
+            sp ("Repeat 1er temps", staircase ({ 0.0f, 0.25f, 0.5f, 0.75f })),
+            sp ("Tape stop (2e moitie)", Curve::fromList ({ { 0, 0, 0 }, { 0.5f, 0, -0.45f }, { 1, 0.25f, 0 } })),
+            sp ("Repeat 1/16 dernier temps", staircase ({ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0625f, 0.125f, 0.1875f })),
+            sp ("Reverse dernier temps", Curve::fromList ({ { 0, 0, 0 }, { 0.75f, 0, 0 }, { 1, 0.5f, 0 } })),
+            sp ("Half speed x2", Curve::fromList ({ { 0, 0, 0 }, { 0.5f, 0.25f, 0 }, { 0.5f, 0, 0 }, { 1, 0.25f, 0 } })),
+            sp ("Rewind dernier temps", Curve::fromList ({ { 0, 0, 0 }, { 0.75f, 0, 0 }, { 1, 1, 0 } })),
+            sp ("Repeat 1/8", staircase ({ 0.0f, 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f })),
+        },
     };
     if (e < 0 || e >= NumEffects) return empty;
     return p[e];
