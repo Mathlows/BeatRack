@@ -398,7 +398,7 @@ void BeatRackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 }
 
 //==============================================================================
-void BeatRackProcessor::getStateInformation (juce::MemoryBlock& dest)
+juce::ValueTree BeatRackProcessor::createStateTree()
 {
     auto state = apvts.copyState();
     state.removeChild (state.getChildWithName ("CURVES"), nullptr);
@@ -407,32 +407,118 @@ void BeatRackProcessor::getStateInformation (juce::MemoryBlock& dest)
     for (auto v : getOrder()) o.add (effectInfo (v).key);
     state.setProperty ("order", o.joinIntoString (","), nullptr);
     state.setProperty ("uiEffect", uiEffect.load(), nullptr);
-    if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
+    state.setProperty ("globalPreset", presetNames.global, nullptr);
+    for (int e = 0; e < NumEffects; ++e)
+        state.setProperty (juce::String ("fxPreset_") + effectInfo (e).key, presetNames.fx[(size_t) e], nullptr);
+    return state;
+}
+
+void BeatRackProcessor::applyStateTree (const juce::ValueTree& source, bool restoreUi)
+{
+    if (! source.hasType (apvts.state.getType())) return;
+    auto state = source.createCopy();
+
+    curves.fromValueTree (state.getChildWithName ("CURVES"));
+
+    // Ordre : effets connus dans l'ordre sauvé, puis ceux qui manquent (anciennes versions)
+    auto keys = juce::StringArray::fromTokens (state.getProperty ("order").toString(), ",", "");
+    std::vector<int> list;
+    for (auto& k : keys)
+        for (int e = 0; e < NumEffects; ++e)
+            if (k == effectInfo (e).key && std::find (list.begin(), list.end(), e) == list.end()) list.push_back (e);
+    for (int e = 0; e < NumEffects; ++e)
+        if (std::find (list.begin(), list.end(), e) == list.end()) list.push_back (e);
+    std::array<int, NumEffects> o {};
+    std::copy (list.begin(), list.end(), o.begin());
+    setOrder (o);
+
+    if (restoreUi) uiEffect = juce::jlimit (0, NumEffects - 1, (int) state.getProperty ("uiEffect", 0));
+    presetNames.global = state.getProperty ("globalPreset", "").toString();
+    for (int e = 0; e < NumEffects; ++e)
+        presetNames.fx[(size_t) e] = state.getProperty (juce::String ("fxPreset_") + effectInfo (e).key, "").toString();
+
+    state.removeChild (state.getChildWithName ("CURVES"), nullptr);
+    // Les paramètres absents du preset reprennent leur valeur par défaut
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+        {
+            bool found = false;
+            for (auto c : state)
+                if (c.hasType ("PARAM") && c.getProperty ("id").toString() == rp->paramID) { found = true; break; }
+            if (! found)
+                state.appendChild (juce::ValueTree ("PARAM", { { "id", rp->paramID },
+                                                               { "value", rp->convertFrom0to1 (rp->getDefaultValue()) } }), nullptr);
+        }
+    apvts.replaceState (state);
+    syncPatternsFromParams();
+}
+
+void BeatRackProcessor::syncPatternsFromParams()
+{
+    for (int e = 0; e < NumEffects; ++e)
+    {
+        const int p = juce::jlimit (0, kNumPatterns - 1, (int) rt[(size_t) e].patternP->load() - 1);
+        rt[(size_t) e].patternRequest.store (p);
+        rt[(size_t) e].patternUi.store (p);
+    }
+    ++presetNames.version;
+}
+
+//==============================================================================
+juce::ValueTree BeatRackProcessor::createEffectTree (int e)
+{
+    juce::ValueTree t ("BRFX");
+    t.setProperty ("version", 1, nullptr);
+    t.setProperty ("fx", effectInfo (e).key, nullptr);
+    const juce::String prefix = juce::String (effectInfo (e).key) + "_";
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+            if (rp->paramID.startsWith (prefix) && rp->paramID != prefix + "on")
+                t.appendChild (juce::ValueTree ("PARAM", { { "id", rp->paramID.substring (prefix.length()) },
+                                                           { "value", rp->convertFrom0to1 (rp->getValue()) } }), nullptr);
+    for (int l = 0; l < kNumLanes; ++l)
+        for (int p = 0; p < kNumPatterns; ++p)
+            t.appendChild (juce::ValueTree ("C", { { "lane", l }, { "pattern", p }, { "pts", curves.get (e, l, p).toString() } }), nullptr);
+    return t;
+}
+
+bool BeatRackProcessor::applyEffectTree (int e, const juce::ValueTree& t)
+{
+    if (! t.hasType ("BRFX") || t.getProperty ("fx").toString() != effectInfo (e).key) return false;
+    const juce::String prefix = juce::String (effectInfo (e).key) + "_";
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+            if (rp->paramID.startsWith (prefix) && rp->paramID != prefix + "on")
+            {
+                float v = rp->convertFrom0to1 (rp->getDefaultValue());
+                for (auto c : t)
+                    if (c.hasType ("PARAM") && prefix + c.getProperty ("id").toString() == rp->paramID)
+                        v = (float) c.getProperty ("value");
+                rp->beginChangeGesture();
+                rp->setValueNotifyingHost (rp->convertTo0to1 (v));
+                rp->endChangeGesture();
+            }
+    for (auto c : t)
+        if (c.hasType ("C"))
+        {
+            const int l = c.getProperty ("lane"), p = c.getProperty ("pattern");
+            if (l >= 0 && l < kNumLanes && p >= 0 && p < kNumPatterns)
+                curves.set (e, l, p, Curve::fromString (c.getProperty ("pts").toString()));
+        }
+    syncPatternsFromParams();
+    return true;
+}
+
+void BeatRackProcessor::getStateInformation (juce::MemoryBlock& dest)
+{
+    if (auto xml = createStateTree().createXml()) copyXmlToBinary (*xml, dest);
 }
 
 void BeatRackProcessor::setStateInformation (const void* data, int size)
 {
     auto xml = getXmlFromBinary (data, size);
     if (xml == nullptr) return;
-    auto state = juce::ValueTree::fromXml (*xml);
-    if (! state.hasType (apvts.state.getType())) return;
-
-    curves.fromValueTree (state.getChildWithName ("CURVES"));
-    auto keys = juce::StringArray::fromTokens (state.getProperty ("order").toString(), ",", "");
-    if (keys.size() == NumEffects)
-    {
-        std::array<int, NumEffects> o {};
-        for (int i = 0; i < NumEffects; ++i)
-        {
-            o[(size_t) i] = -1;
-            for (int e = 0; e < NumEffects; ++e)
-                if (keys[i] == effectInfo (e).key) o[(size_t) i] = e;
-        }
-        setOrder (o);
-    }
-    uiEffect = juce::jlimit (0, NumEffects - 1, (int) state.getProperty ("uiEffect", 0));
-    state.removeChild (state.getChildWithName ("CURVES"), nullptr);
-    apvts.replaceState (state);
+    applyStateTree (juce::ValueTree::fromXml (*xml), true);
 }
 
 juce::AudioProcessorEditor* BeatRackProcessor::createEditor() { return new BeatRackEditor (*this); }

@@ -4,6 +4,7 @@
 #include "PluginProcessor.h"
 #include "Presets.h"
 #include "UI/PluginEditor.h"
+#include "PresetManager.h"
 
 using namespace br;
 
@@ -393,6 +394,92 @@ static void testNewFeatures (const juce::File& outDir)
     }
 }
 
+static void testPresets (const juce::File& outDir)
+{
+    std::cout << "Presets\n";
+    auto dir = outDir.getChildFile ("presets");
+    dir.deleteRecursively();
+    PresetManager::setRootDirOverride (dir);
+
+    BeatRackProcessor p;
+    PresetManager pm (p);
+    auto fb = [&] { return p.apvts.getRawParameterValue (pid (Echo, "feedback"))->load(); };
+
+    // --- Global ---
+    setParam (p, pid (Echo, "on"), 1.0f);
+    setParam (p, pid (Echo, "feedback"), 0.8f);
+    auto custom = gateCurve (5, 0.3f);
+    p.curves.set (Pan, kLaneMain, 2, custom);
+    p.moveEffect (0, 5);
+    const auto order = p.getOrder();
+    CHECK (pm.saveGlobal ("Mon edit"), "save global");
+    CHECK (PresetManager::globalDir().getChildFile ("Mon edit.brpreset").existsAsFile(), "global file written");
+
+    auto list = pm.globalList();
+    CHECK (pm.loadGlobal (list[0]), "load Init");
+    CHECK (std::abs (fb() - 0.55f) < 1e-3f, "Init resets params");
+    CHECK (p.curves.get (Pan, kLaneMain, 2).toString() != custom.toString(), "Init resets curves");
+
+    list = pm.globalList();
+    bool found = false;
+    for (auto& e : list)
+        if (! e.factory && e.name == "Mon edit") { found = true; pm.loadGlobal (e); }
+    CHECK (found, "user global preset listed");
+    CHECK (std::abs (fb() - 0.8f) < 1e-3f, "global preset restores params");
+    CHECK (p.curves.get (Pan, kLaneMain, 2).toString() == custom.toString(), "global preset restores curves");
+    CHECK (p.getOrder() == order, "global preset restores order");
+    CHECK (pm.currentGlobal() == "Mon edit", "current global name");
+
+    // tous les presets d'usine se chargent et sonnent
+    for (auto& e : pm.globalList())
+        if (e.factory)
+        {
+            pm.loadGlobal (e);
+            auto in = makeInput (48000.0, 2.0);
+            auto out = render (p, in, 48000.0);
+            float peak;
+            CHECK (allFinite (out, peak) && peak < 4.0f, "factory preset " << e.name << " renders");
+        }
+
+    // --- Effet ---
+    setParam (p, pid (Stutter, "on"), 0.0f);
+    setParam (p, pid (Stutter, "gate"), 0.4f);
+    setParam (p, pid (Stutter, "rate"), (float) divisionIndex ("2 bars"));
+    auto st = gateCurve (3, 0.7f);
+    p.curves.set (Stutter, kLaneMain, 6, st);
+    CHECK (pm.saveEffect (Stutter, "Mon stutter"), "save effect");
+    auto fl = pm.effectList (Stutter);
+    pm.loadEffect (Stutter, fl[0]);   // Défaut
+    CHECK (std::abs (p.apvts.getRawParameterValue (pid (Stutter, "gate"))->load() - 1.0f) < 1e-3f, "effect default resets params");
+    setParam (p, pid (Stutter, "on"), 1.0f);
+    fl = pm.effectList (Stutter);
+    CHECK (fl.size() == 2 && fl[1].name == "Mon stutter", "user effect preset listed");
+    pm.loadEffect (Stutter, fl[1]);
+    CHECK (std::abs (p.apvts.getRawParameterValue (pid (Stutter, "gate"))->load() - 0.4f) < 1e-3f, "effect preset restores params");
+    CHECK ((int) p.apvts.getRawParameterValue (pid (Stutter, "rate"))->load() == divisionIndex ("2 bars"), "effect preset restores rate");
+    CHECK (p.curves.get (Stutter, kLaneMain, 6).toString() == st.toString(), "effect preset restores curves");
+    CHECK (p.apvts.getRawParameterValue (pid (Stutter, "on"))->load() > 0.5f, "effect preset keeps on/off");
+    CHECK (pm.currentEffect (Stutter) == "Mon stutter", "current effect preset name");
+    CHECK (! pm.loadEffect (Echo, fl[1]), "a stutter preset cannot load on echo");
+
+    // les noms sont sauvés avec le projet
+    juce::MemoryBlock mb;
+    p.getStateInformation (mb);
+    BeatRackProcessor q;
+    q.setStateInformation (mb.getData(), (int) mb.getSize());
+    CHECK (q.presetNames.fx[Stutter] == "Mon stutter", "preset names saved in project");
+
+    // navigation
+    PresetManager pm2 (q);
+    q.presetNames.global = "Init";
+    pm2.step (1);
+    CHECK (q.presetNames.global == PresetManager::factoryGlobalNames()[1], "next preset");
+    pm2.step (-1);
+    CHECK (q.presetNames.global == "Init", "previous preset");
+
+    PresetManager::setRootDirOverride ({});
+}
+
 static void testState()
 {
     std::cout << "State\n";
@@ -422,6 +509,8 @@ static void screenshots (const juce::File& dir)
     juce::MidiBuffer midi;
     for (int i = 0; i < 40; ++i) { buf.clear(); p.processBlock (buf, midi); }
 
+    p.presetNames.global = "Echo out (fin de 4 mesures)";
+    p.presetNames.fx[Echo] = "Mon echo dub";
     std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
     // capture du MIDI map
     for (auto* c : ed->getChildren())
@@ -527,6 +616,7 @@ int main (int argc, char** argv)
     testEffects (outDir);
     testMidi (outDir);
     testNewFeatures (outDir);
+    testPresets (outDir);
     if (argc > 2 && juce::String (argv[2]) == "--screens") screenshots (outDir);
     if (argc > 3 && juce::String (argv[2]) == "--host") hostTest (juce::String (argv[3]), outDir);
 

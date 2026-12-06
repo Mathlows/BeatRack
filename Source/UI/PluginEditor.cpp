@@ -73,9 +73,22 @@ void MidiMapOverlay::paint (juce::Graphics& g)
 
 //==============================================================================
 BeatRackEditor::BeatRackEditor (BeatRackProcessor& p)
-    : AudioProcessorEditor (p), proc (p), tabs (p), curve (p)
+    : AudioProcessorEditor (p), proc (p), tabs (p), curve (p), presets (p)
 {
     setLookAndFeel (&lnf);
+
+    // --- Presets ---
+    for (auto* b : { &gPrev, &gNext, &gName, &gSave, &fxPresetBtn, &fxSaveBtn }) addAndMakeVisible (b);
+    gPrev.onClick = [this] { presets.step (-1); refreshPresetLabels(); };
+    gNext.onClick = [this] { presets.step (1); refreshPresetLabels(); };
+    gName.onClick = [this] { showGlobalMenu(); };
+    gSave.onClick = [this] { saveGlobalAs(); };
+    fxPresetBtn.onClick = [this] { showEffectMenu(); };
+    fxSaveBtn.onClick = [this] { saveEffectAs(); };
+    gName.setTooltip ("Preset du plugin entier (tous les effets, courbes et ordre de la chaîne)");
+    fxPresetBtn.setTooltip (u8s ("Preset de l'effet affiché (réglages + 8 patterns)"));
+    gSave.setTooltip (u8s ("Enregistrer tout le plugin comme preset"));
+    fxSaveBtn.setTooltip (u8s ("Enregistrer cet effet comme preset"));
 
     addAndMakeVisible (tabs);
     addAndMakeVisible (curve);
@@ -201,6 +214,7 @@ void BeatRackEditor::selectEffect (int e)
 
     curve.setTarget (effect, lane);
     buildControls();
+    refreshPresetLabels();
     resized();
     repaint();
 }
@@ -321,6 +335,156 @@ void BeatRackEditor::timerCallback()
     laneMix.setToggleState (lane == kLaneMix, juce::dontSendNotification);
     pasteBtn.setEnabled (clipboard.has_value());
     if (proc.isLookaheadActive() != shownLatency) { shownLatency = proc.isLookaheadActive(); repaint(); }
+    if (proc.presetNames.version.load() != lastPresetVersion || effect != lastPresetEffect) refreshPresetLabels();
+}
+
+//==============================================================================
+void BeatRackEditor::refreshPresetLabels()
+{
+    lastPresetVersion = proc.presetNames.version.load();
+    lastPresetEffect = effect;
+    const auto g = presets.currentGlobal();
+    gName.setButtonText ((g.isEmpty() ? u8s ("(sans preset)") : g) + juce::String::fromUTF8 (" \xe2\x96\xbe"));
+    const auto f = presets.currentEffect (effect);
+    fxPresetBtn.setButtonText (juce::String (effectInfo (effect).name) + " : " + (f.isEmpty() ? u8s ("(sans preset)") : f)
+                               + juce::String::fromUTF8 (" \xe2\x96\xbe"));
+    curve.setTarget (effect, lane);
+    repaint();
+}
+
+void BeatRackEditor::askName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done)
+{
+    auto* w = new juce::AlertWindow (title, u8s ("Nom du preset :"), juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", initial);
+    w->addButton ("Enregistrer", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Annuler", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([w, done] (int r) {
+        std::unique_ptr<juce::AlertWindow> owner (w);
+        const auto name = PresetManager::legalName (w->getTextEditorContents ("name"));
+        if (r == 1 && name.isNotEmpty()) done (name);
+    }), false);
+}
+
+void BeatRackEditor::confirm (const juce::String& title, const juce::String& message, const juce::String& okText, std::function<void()> onOk)
+{
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                      .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                      .withTitle (title)
+                                      .withMessage (message)
+                                      .withButton (okText)
+                                      .withButton ("Annuler")
+                                      .withAssociatedComponent (this),
+                                  [onOk] (int r) { if (r == 1) onOk(); });
+}
+
+void BeatRackEditor::saveGlobalAs()
+{
+    auto current = presets.currentGlobal();
+    for (auto& n : PresetManager::factoryGlobalNames()) if (n == current) current.clear();
+    askName ("Enregistrer le preset du plugin", current, [this] (juce::String name) {
+        auto doSave = [this, name] {
+            if (! presets.saveGlobal (name))
+                juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle ("Erreur").withMessage (u8s ("Impossible d'écrire le preset.")).withButton ("OK"), nullptr);
+            refreshPresetLabels();
+        };
+        if (PresetManager::globalDir().getChildFile (name + ".brpreset").existsAsFile())
+            confirm ("Remplacer ?", u8s ("Le preset « ") + name + u8s (" » existe déjà."), "Remplacer", doSave);
+        else
+            doSave();
+    });
+}
+
+void BeatRackEditor::saveEffectAs()
+{
+    const int e = effect;
+    auto current = presets.currentEffect (e);
+    if (current == u8s ("Défaut")) current.clear();
+    askName (u8s ("Enregistrer le preset ") + effectInfo (e).name, current, [this, e] (juce::String name) {
+        auto doSave = [this, e, name] {
+            if (! presets.saveEffect (e, name))
+                juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle ("Erreur").withMessage (u8s ("Impossible d'écrire le preset.")).withButton ("OK"), nullptr);
+            refreshPresetLabels();
+        };
+        if (PresetManager::effectDir (e).getChildFile (name + ".brfx").existsAsFile())
+            confirm ("Remplacer ?", u8s ("Le preset « ") + name + u8s (" » existe déjà."), "Remplacer", doSave);
+        else
+            doSave();
+    });
+}
+
+void BeatRackEditor::showGlobalMenu()
+{
+    const auto list = presets.globalList();
+    const auto current = presets.currentGlobal();
+    juce::PopupMenu m;
+    m.addSectionHeader ("Presets d'usine");
+    bool userHeader = false;
+    int currentUser = -1;
+    for (int i = 0; i < (int) list.size(); ++i)
+    {
+        const auto& en = list[(size_t) i];
+        if (! en.factory && ! userHeader) { m.addSeparator(); m.addSectionHeader ("Mes presets"); userHeader = true; }
+        m.addItem (1 + i, en.name, true, en.name == current);
+        if (! en.factory && en.name == current) currentUser = i;
+    }
+    if (! userHeader) { m.addSeparator(); m.addItem (-1, u8s ("Mes presets : aucun pour l'instant"), false); }
+    m.addSeparator();
+    m.addItem (9001, u8s ("Enregistrer sous..."));
+    if (currentUser >= 0) m.addItem (9002, u8s ("Supprimer « ") + current + u8s (" »"));
+    m.addItem (9003, "Ouvrir le dossier des presets");
+
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gName), [this, list, currentUser] (int id) {
+        if (id >= 1 && id <= (int) list.size()) { presets.loadGlobal (list[(size_t) id - 1]); refreshPresetLabels(); }
+        else if (id == 9001) saveGlobalAs();
+        else if (id == 9002 && currentUser >= 0)
+        {
+            const auto en = list[(size_t) currentUser];
+            confirm ("Supprimer ?", u8s ("Mettre « ") + en.name + u8s (" » à la corbeille ?"), "Supprimer", [this, en] {
+                PresetManager::deleteEntry (en);
+                proc.presetNames.global.clear();
+                refreshPresetLabels();
+            });
+        }
+        else if (id == 9003) { PresetManager::globalDir().createDirectory(); PresetManager::globalDir().revealToUser(); }
+    });
+}
+
+void BeatRackEditor::showEffectMenu()
+{
+    const int e = effect;
+    const auto list = presets.effectList (e);
+    const auto current = presets.currentEffect (e);
+    juce::PopupMenu m;
+    m.addSectionHeader (juce::String (effectInfo (e).name) + u8s (" : usine"));
+    bool userHeader = false;
+    int currentUser = -1;
+    for (int i = 0; i < (int) list.size(); ++i)
+    {
+        const auto& en = list[(size_t) i];
+        if (! en.factory && ! userHeader) { m.addSeparator(); m.addSectionHeader ("Mes presets " + juce::String (effectInfo (e).name)); userHeader = true; }
+        m.addItem (1 + i, en.name, true, en.name == current);
+        if (! en.factory && en.name == current) currentUser = i;
+    }
+    if (! userHeader) { m.addSeparator(); m.addItem (-1, u8s ("Mes presets : aucun pour l'instant"), false); }
+    m.addSeparator();
+    m.addItem (9001, u8s ("Enregistrer sous..."));
+    if (currentUser >= 0) m.addItem (9002, u8s ("Supprimer « ") + current + u8s (" »"));
+    m.addItem (9003, "Ouvrir le dossier des presets");
+
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fxPresetBtn), [this, e, list, currentUser] (int id) {
+        if (id >= 1 && id <= (int) list.size()) { presets.loadEffect (e, list[(size_t) id - 1]); refreshPresetLabels(); }
+        else if (id == 9001) saveEffectAs();
+        else if (id == 9002 && currentUser >= 0)
+        {
+            const auto en = list[(size_t) currentUser];
+            confirm ("Supprimer ?", u8s ("Mettre « ") + en.name + u8s (" » à la corbeille ?"), "Supprimer", [this, e, en] {
+                PresetManager::deleteEntry (en);
+                proc.presetNames.fx[(size_t) e].clear();
+                refreshPresetLabels();
+            });
+        }
+        else if (id == 9003) { PresetManager::effectDir (e).createDirectory(); PresetManager::effectDir (e).revealToUser(); }
+    });
 }
 
 //==============================================================================
@@ -330,22 +494,24 @@ void BeatRackEditor::paint (juce::Graphics& g)
     auto h = headerArea;
     g.setColour (col::text);
     g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    auto title = h.removeFromLeft (150);
-    g.drawText ("BEATRACK", title, juce::Justification::centredLeft);
-    g.setColour (juce::Colour (effectInfo (effect).colour));
-    g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-    auto nameArea = h.removeFromLeft (110);
-    g.drawText (effectInfo (effect).name, nameArea, juce::Justification::centredLeft);
-    g.setColour (col::textDim);
-    g.setFont (juce::FontOptions (12.5f));
-    g.drawFittedText (u8s (description (effect)), h.withTrimmedRight (300), juce::Justification::centredLeft, 2);
+    g.drawText ("BEATRACK", h.removeFromLeft (150), juce::Justification::centredLeft);
+
     if (proc.isLookaheadActive())
     {
         g.setColour (juce::Colour (effectInfo (Reverse).colour));
         g.setFont (juce::FontOptions (11.5f));
         g.drawText ("Latence " + juce::String (kLookaheadSeconds, 1) + " s (Reverse sur place)",
-                    headerArea.withTrimmedRight (250).removeFromRight (240), juce::Justification::centredRight);
+                    headerArea.withTrimmedRight (250).removeFromRight (220), juce::Justification::centredRight);
     }
+
+    // Effet affiché + description, juste au-dessus des contrôles
+    auto d = descArea;
+    g.setColour (juce::Colour (effectInfo (effect).colour));
+    g.setFont (juce::FontOptions (13.5f, juce::Font::bold));
+    g.drawText (effectInfo (effect).name, d.removeFromLeft (90), juce::Justification::centredLeft);
+    g.setColour (col::textDim);
+    g.setFont (juce::FontOptions (12.5f));
+    g.drawFittedText (u8s (description (effect)), d, juce::Justification::centredLeft, 1);
 
     g.setColour (col::panel);
     g.fillRoundedRectangle (controlsArea.toFloat(), 8.0f);
@@ -360,6 +526,14 @@ void BeatRackEditor::resized()
         midiBtn.setBounds (h.removeFromRight (90).withSizeKeepingCentre (90, 28));
         h.removeFromRight (10);
         outKnob.setBounds (h.removeFromRight (140).withSizeKeepingCentre (140, 40));
+        h.removeFromLeft (150);
+        gPrev.setBounds (h.removeFromLeft (28).withSizeKeepingCentre (28, 28));
+        h.removeFromLeft (3);
+        gName.setBounds (h.removeFromLeft (250).withSizeKeepingCentre (250, 28));
+        h.removeFromLeft (3);
+        gNext.setBounds (h.removeFromLeft (28).withSizeKeepingCentre (28, 28));
+        h.removeFromLeft (6);
+        gSave.setBounds (h.removeFromLeft (56).withSizeKeepingCentre (56, 28));
     }
     tabs.setBounds (r.removeFromTop (42));
     r.removeFromTop (6);
@@ -376,6 +550,10 @@ void BeatRackEditor::resized()
     copyBtn.setBounds (row1.removeFromLeft (56));
     row1.removeFromLeft (3);
     pasteBtn.setBounds (row1.removeFromLeft (56));
+    row1.removeFromLeft (18);
+    fxPresetBtn.setBounds (row1.removeFromLeft (juce::jmin (230, juce::jmax (120, row1.getWidth() - 200))));
+    row1.removeFromLeft (3);
+    fxSaveBtn.setBounds (row1.removeFromLeft (52));
     clearBtn.setBounds (row1.removeFromRight (60));
     row1.removeFromRight (3);
     undoBtn.setBounds (row1.removeFromRight (60));
@@ -401,7 +579,8 @@ void BeatRackEditor::resized()
     r.removeFromTop (6);
 
     controlsArea = r.removeFromBottom (128);
-    r.removeFromBottom (8);
+    descArea = r.removeFromBottom (24).reduced (4, 0);
+    r.removeFromBottom (4);
     curve.setBounds (r);
 
     auto c = controlsArea.reduced (12, 10);

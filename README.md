@@ -51,6 +51,25 @@ L'ordre de la chaîne se change en **glissant les onglets**. La LED de l'onglet 
 - La tête de lecture ne défile que quand Ableton joue (ou pendant une note MIDI en Trig / Env).
 - **Mix** : dosage dry/wet.
 
+## Presets
+
+- **Preset du plugin**, en haut :
+  - il contient tous les effets, leurs courbes et l'ordre de la chaîne ;
+  - les flèches **< >** passent au preset précédent / suivant, le nom ouvre la liste, **Save** enregistre.
+  - Presets d'usine : *Init*, *Echo out (fin de 4 mesures)*, *Tape stop (fin de 4 mesures)*, *Build stutter + filtre*,
+    *Trans 1/16 + reverse fin de phrase*, *Tout au MIDI (Trigger MIDI, Trig)*.
+- **Preset d'effet**, bouton à côté de Copy / Paste :
+  - il contient les réglages de l'effet affiché et ses 8 patterns (courbes Shape et Mix) ;
+  - charger un preset d'effet ne change pas l'allumage de l'effet (LED) ;
+  - *Défaut* remet l'effet à zéro.
+- Dans chaque menu : *Enregistrer sous...*, *Supprimer* (le fichier part à la corbeille) et *Ouvrir le dossier des presets*.
+- Les fichiers sont dans `Documents/BeatRack/Presets/` :
+  - `Global/*.brpreset` pour le plugin entier ;
+  - `<Effet>/*.brfx` pour chaque effet.
+
+  Ils se copient et se partagent tels quels.
+- Le nom des presets chargés est sauvegardé avec le projet Ableton.
+
 ## Éditeur de courbes
 
 - **Points** :
@@ -118,7 +137,8 @@ Source/
   CurveBank.*       toutes les courbes, tables pré-calculées lues sans verrou par l'audio
   DSP/Effects.*     les 12 effets
   DSP/History.h     buffer circulaire + lecture interpolée (stutter, scratch, platine…)
-  PluginProcessor.* moteur : phase des courbes, MIDI, chaîne d'effets
+  PluginProcessor.* moteur : phase des courbes, MIDI, chaîne d'effets, état
+  PresetManager.*   presets globaux et d'effet (fichiers + presets d'usine)
   UI/               éditeur (onglets, éditeur de courbe, contrôles)
 Tests/TestMain.cpp  banc de test hors-ligne
 ```

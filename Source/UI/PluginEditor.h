@@ -4,6 +4,7 @@
 #include "CurveEditor.h"
 #include "EffectTabs.h"
 #include "Style.h"
+#include "../PresetManager.h"
 #include <optional>
 
 namespace br
@@ -49,6 +50,20 @@ private:
     juce::ToggleButton snapBtn { "Snap" };
     juce::TextButton shapesBtn { "Shapes" }, flipHBtn { "Retourner" }, flipVBtn { "Inverser" },
                      shiftL { "<" }, shiftR { ">" }, undoBtn { "Undo" }, clearBtn { "Clear" };
+
+    // Presets
+    PresetManager presets;
+    juce::TextButton gPrev { "<" }, gNext { ">" }, gName, gSave { "Save" };
+    juce::TextButton fxPresetBtn, fxSaveBtn { "Save" };
+    int lastPresetVersion = -1, lastPresetEffect = -1;
+    void showGlobalMenu();
+    void showEffectMenu();
+    void askName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done);
+    void confirm (const juce::String& title, const juce::String& message, const juce::String& okText, std::function<void()> onOk);
+    void saveGlobalAs();
+    void saveEffectAs();
+    void refreshPresetLabels();
+    juce::Rectangle<int> descArea;
 
     juce::Slider outKnob;
     juce::TextButton midiBtn { "MIDI map" };

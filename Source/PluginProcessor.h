@@ -39,6 +39,21 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
+    // État complet (preset global) et état d'un effet (preset d'effet). Thread UI.
+    juce::ValueTree createStateTree();
+    void applyStateTree (const juce::ValueTree& state, bool restoreUi);
+    juce::ValueTree createEffectTree (int effect);
+    bool applyEffectTree (int effect, const juce::ValueTree& tree);
+    void syncPatternsFromParams();   // après un chargement : aligne les patterns joués sur les paramètres
+
+    // Nom des presets chargés (affichage, sauvegardé avec le projet)
+    struct PresetNames
+    {
+        juce::String global;
+        std::array<juce::String, NumEffects> fx;
+        std::atomic<int> version { 0 };   // incrémenté à chaque chargement
+    } presetNames;
+
     //==============================================================================
     juce::AudioProcessorValueTreeState apvts;
     CurveBank curves;

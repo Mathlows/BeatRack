@@ -41,6 +41,7 @@ set(BR_SOURCES
     Source/CurveBank.cpp
     Source/DSP/Effects.cpp
     Source/PluginProcessor.cpp
+    Source/PresetManager.cpp
     Source/UI/CurveEditor.cpp
     Source/UI/EffectTabs.cpp
     Source/UI/PluginEditor.cpp)
