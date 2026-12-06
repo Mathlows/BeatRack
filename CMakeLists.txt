@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(BeatRack VERSION 0.1.0)
+project(BeatRack VERSION 0.6.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +42,7 @@ set(BR_SOURCES
     Source/DSP/Effects.cpp
     Source/PluginProcessor.cpp
     Source/PresetManager.cpp
+    Source/Updater.cpp
     Source/UI/CurveEditor.cpp
     Source/UI/EffectTabs.cpp
     Source/UI/PluginEditor.cpp)
@@ -54,7 +55,8 @@ set(BR_DEFS
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0
-    JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0)
+    JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
+    BEATRACK_VERSION="${PROJECT_VERSION}")
 
 target_compile_definitions(BeatRack PUBLIC ${BR_DEFS})
 

@@ -128,6 +128,21 @@ ou dans **Releases**, puis copie :
 
 Puis dans Ableton : *Préférences → Plug-ins → Rescan*.
 
+## Mise à jour
+
+Le bouton **Mise à jour** (en haut à droite) vérifie s'il existe une version plus récente dans les
+[Releases](https://github.com/Mathlows/BeatRack/releases). La vérification se fait aussi toute seule à
+l'ouverture du plugin : le bouton passe au vert et affiche le numéro quand une version est disponible.
+
+- **Installer** télécharge la version de ta plateforme et remplace le plugin là où il est installé (VST3, et AU sur Mac).
+  Ferme et rouvre Ableton ensuite. Les projets et presets ne sont pas touchés.
+- Sur Windows, si le plugin est dans `Program Files`, Windows demande l'autorisation administrateur.
+- Si l'installation automatique n'est pas possible, le zip est mis dans **Téléchargements** pour une copie à la main.
+- La version installée est écrite à côté du titre (ex. *v0.6.0*).
+
+Publier une nouvelle version (pour le développeur) : changer `VERSION` dans `CMakeLists.txt`, puis
+`git tag v0.6.1 && git push origin v0.6.1`. La CI construit et publie la release avec les zips Windows et macOS.
+
 ## Compiler soi-même
 
 Prérequis : CMake ≥ 3.22 et un compilateur C++20 (Visual Studio 2022, Xcode, ou gcc/clang). JUCE est téléchargé automatiquement.

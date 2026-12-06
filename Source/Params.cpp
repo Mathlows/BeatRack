@@ -161,7 +161,7 @@ const std::vector<SpecDef>& specDefs (int e)
         p[Trans]     = { D ("long", "Long", "1/4"), D ("short", "Short", "1/32"),
                          F ("duty", "Duty", lin (0.05f, 0.95f), 0.5f, percent()), F ("depth", "Depth", lin (0, 1), 1.0f, percent()) };
         p[Time]      = { B ("rangesync", "Range = Rate", true), D ("range", "Range", "1 bar") };
-        for (auto& v : p) jassert ((int) v.size() <= kNumGeneric);
+        for (auto& v : p) { jassert ((int) v.size() <= kNumGeneric); juce::ignoreUnused (v); }
         return p;
     }();
     return all[(size_t) juce::jlimit (0, NumEffects - 1, e)];

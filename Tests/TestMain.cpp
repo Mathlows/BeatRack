@@ -5,6 +5,7 @@
 #include "Presets.h"
 #include "UI/PluginEditor.h"
 #include "PresetManager.h"
+#include "Updater.h"
 
 using namespace br;
 
@@ -139,6 +140,26 @@ static float maxJump (const juce::AudioBuffer<float>& b)
         for (int i = 1; i < b.getNumSamples(); ++i)
             m = juce::jmax (m, std::abs (b.getSample (c, i) - b.getSample (c, i - 1)));
     return m;
+}
+
+static void testUpdater()
+{
+    std::cout << "Updater\n";
+    CHECK (isNewerVersion ("v0.6.1", "0.6.0"), "patch newer");
+    CHECK (isNewerVersion ("1.0.0", "0.9.9"), "major newer");
+    CHECK (isNewerVersion ("0.10.0", "0.9.0"), "numeric compare");
+    CHECK (! isNewerVersion ("v0.6.0", "0.6.0"), "same version");
+    CHECK (! isNewerVersion ("0.5.9", "0.6.0"), "older");
+    CHECK (currentVersion() == "0.6.0", "version string " << currentVersion());
+    const juce::String json = R"({"tag_name":"v0.7.0","html_url":"https://github.com/Mathlows/BeatRack/releases/tag/v0.7.0","body":"Notes",
+        "assets":[{"name":"BeatRack-Windows.zip","browser_download_url":"https://x/win.zip"},
+                  {"name":"BeatRack-macOS.zip","browser_download_url":"https://x/mac.zip"}]})";
+    auto r = parseRelease (json, "macOS", "0.6.0");
+    CHECK (r.ok && r.version == "0.7.0" && r.isNewer && r.assetUrl == "https://x/mac.zip" && r.notes == "Notes", "parse release (mac)");
+    r = parseRelease (json, "Windows", "0.7.0");
+    CHECK (r.ok && ! r.isNewer && r.assetName == "BeatRack-Windows.zip", "parse release (win, up to date)");
+    r = parseRelease (R"({"message":"Not Found"})", "Windows", "0.6.0");
+    CHECK (! r.ok && r.error == "Not Found", "parse error");
 }
 
 static void testCurves()
@@ -825,6 +846,7 @@ int main (int argc, char** argv)
     if (argc > 1) outDir = juce::File (juce::String (argv[1]));
     outDir.createDirectory();
 
+    testUpdater();
     testCurves();
     testState();
     testEffects (outDir);

@@ -5,6 +5,7 @@
 #include "EffectTabs.h"
 #include "Style.h"
 #include "../PresetManager.h"
+#include "../Updater.h"
 #include <optional>
 
 namespace br
@@ -70,6 +71,11 @@ private:
 
     juce::Slider outKnob;
     juce::TextButton midiBtn { "MIDI map" };
+    juce::TextButton updateBtn;
+    bool updateBusy = false;
+    void refreshUpdateButton();
+    void onUpdateClicked();
+    void offerUpdate (const ReleaseInfo& r);
     std::unique_ptr<SliderAttachment> outAtt;
     std::unique_ptr<ButtonAttachment> mixLaneAtt;
 

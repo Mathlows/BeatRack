@@ -206,6 +206,17 @@ BeatRackEditor::BeatRackEditor (BeatRackProcessor& p)
     addAndMakeVisible (midiBtn);
     midiBtn.onClick = [this] { overlay.setVisible (true); overlay.toFront (false); };
 
+    addAndMakeVisible (updateBtn);
+    updateBtn.onClick = [this] { onUpdateClicked(); };
+    updateBtn.setTooltip (u8s ("Vérifier s'il existe une nouvelle version de BeatRack et l'installer"));
+    refreshUpdateButton();
+    if (! Updater::autoCheckDone())   // vérification discrète, une fois par session
+    {
+        Updater::setAutoCheckDone();
+        juce::Component::SafePointer<BeatRackEditor> safe (this);
+        Updater::check ([safe] (const ReleaseInfo&) { if (safe != nullptr) safe->refreshUpdateButton(); });
+    }
+
     addChildComponent (overlay);
 
     setResizable (true, true);
@@ -406,6 +417,73 @@ void BeatRackEditor::refreshPresetLabels()
     repaint();
 }
 
+void BeatRackEditor::refreshUpdateButton()
+{
+    const auto* r = Updater::lastResult();
+    const bool avail = r != nullptr && r->isNewer;
+    updateBtn.setButtonText (updateBusy ? u8s ("Patiente...") : avail ? u8s ("Mise à jour ") + r->version : u8s ("Mise à jour"));
+    updateBtn.setColour (juce::TextButton::buttonColourId, avail ? juce::Colour (0xff2f855a) : col::panel2);
+    updateBtn.setEnabled (! updateBusy);
+}
+
+void BeatRackEditor::onUpdateClicked()
+{
+    updateBusy = true;
+    refreshUpdateButton();
+    juce::Component::SafePointer<BeatRackEditor> safe (this);
+    Updater::check ([safe] (const ReleaseInfo& r) {
+        if (safe == nullptr) return;
+        safe->updateBusy = false;
+        safe->refreshUpdateButton();
+        if (! r.ok)
+            juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle (u8s ("Mise à jour"))
+                                              .withMessage (u8s ("Impossible de vérifier les mises à jour (") + r.error + ").")
+                                              .withButton ("OK").withAssociatedComponent (safe), nullptr);
+        else if (! r.isNewer)
+            juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle (u8s ("Mise à jour"))
+                                              .withMessage (u8s ("BeatRack ") + currentVersion() + u8s (" est à jour."))
+                                              .withButton ("OK").withAssociatedComponent (safe), nullptr);
+        else
+            safe->offerUpdate (r);
+    });
+}
+
+void BeatRackEditor::offerUpdate (const ReleaseInfo& r)
+{
+    auto notes = r.notes.trim();
+    if (notes.length() > 700) notes = notes.substring (0, 700) + "...";
+    const auto msg = u8s ("Version ") + r.version + u8s (" disponible (installée : ") + currentVersion() + ").\n\n"
+                     + (notes.isNotEmpty() ? notes + "\n\n" : juce::String())
+                     + u8s ("L'installation remplace le plugin ; il faudra ensuite fermer et rouvrir Ableton.");
+    juce::Component::SafePointer<BeatRackEditor> safe (this);
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                      .withIconType (juce::MessageBoxIconType::InfoIcon)
+                                      .withTitle (u8s ("Mise à jour disponible"))
+                                      .withMessage (msg)
+                                      .withButton ("Installer")
+                                      .withButton ("Voir la page")
+                                      .withButton ("Plus tard")
+                                      .withAssociatedComponent (this),
+                                  [safe, r] (int choice) {
+                                      if (safe == nullptr) return;
+                                      if (choice == 2) { juce::URL (r.pageUrl).launchInDefaultBrowser(); return; }
+                                      if (choice != 1) return;
+                                      safe->updateBusy = true;
+                                      safe->refreshUpdateButton();
+                                      Updater::install (r, [safe] (bool ok, const juce::String& message) {
+                                          if (safe == nullptr) return;
+                                          safe->updateBusy = false;
+                                          safe->refreshUpdateButton();
+                                          juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                                                            .withIconType (ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon)
+                                                                            .withTitle (ok ? u8s ("Mise à jour installée") : u8s ("Mise à jour"))
+                                                                            .withMessage (message)
+                                                                            .withButton ("OK")
+                                                                            .withAssociatedComponent (safe), nullptr);
+                                      });
+                                  });
+}
+
 void BeatRackEditor::askName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done)
 {
     auto* w = new juce::AlertWindow (title, u8s ("Nom du preset :"), juce::MessageBoxIconType::NoIcon, this);
@@ -553,14 +631,18 @@ void BeatRackEditor::paint (juce::Graphics& g)
     auto h = headerArea;
     g.setColour (col::text);
     g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    g.drawText ("BEATRACK", h.removeFromLeft (150), juce::Justification::centredLeft);
+    auto titleArea = h.removeFromLeft (150);
+    g.drawText ("BEATRACK", titleArea, juce::Justification::centredLeft);
+    g.setColour (col::textDim);
+    g.setFont (juce::FontOptions (10.5f));
+    g.drawText ("v" + currentVersion(), titleArea.withTrimmedLeft (114).withTrimmedBottom (13), juce::Justification::bottomLeft);
 
     if (proc.isLookaheadActive())
     {
         g.setColour (juce::Colour (effectInfo (Reverse).colour));
         g.setFont (juce::FontOptions (11.5f));
         g.drawText ("Latence " + juce::String (kLookaheadSeconds, 1) + " s (Reverse sur place)",
-                    headerArea.withTrimmedRight (250).removeFromRight (220), juce::Justification::centredRight);
+                    headerArea.withTrimmedRight (370).removeFromRight (220), juce::Justification::centredRight);
     }
 
     // Effet affiché + description, juste au-dessus des contrôles
@@ -586,6 +668,8 @@ void BeatRackEditor::resized()
     {
         auto h = headerArea;
         midiBtn.setBounds (h.removeFromRight (90).withSizeKeepingCentre (90, 28));
+        h.removeFromRight (6);
+        updateBtn.setBounds (h.removeFromRight (114).withSizeKeepingCentre (114, 28));
         h.removeFromRight (10);
         outKnob.setBounds (h.removeFromRight (140).withSizeKeepingCentre (140, 40));
         h.removeFromLeft (150);
