@@ -150,7 +150,7 @@ static void testUpdater()
     CHECK (isNewerVersion ("0.10.0", "0.9.0"), "numeric compare");
     CHECK (! isNewerVersion ("v0.6.0", "0.6.0"), "same version");
     CHECK (! isNewerVersion ("0.5.9", "0.6.0"), "older");
-    CHECK (currentVersion() == "0.6.0", "version string " << currentVersion());
+    CHECK (currentVersion() == BEATRACK_VERSION && currentVersion().matchesWildcard ("*.*.*", true), "version string " << currentVersion());
     const juce::String json = R"({"tag_name":"v0.7.0","html_url":"https://github.com/Mathlows/BeatRack/releases/tag/v0.7.0","body":"Notes",
         "assets":[{"name":"BeatRack-Windows.zip","browser_download_url":"https://x/win.zip"},
                   {"name":"BeatRack-macOS.zip","browser_download_url":"https://x/mac.zip"}]})";
