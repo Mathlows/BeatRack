@@ -99,7 +99,7 @@ private:
     int type() const { return juce::jmax (0, proc.getSlotType (effect)); }
     bool shownLatency = false;
     std::optional<std::pair<Curve, Curve>> clipboard;
-    juce::Rectangle<int> headerArea, controlsArea;
+    juce::Rectangle<int> headerArea, controlsArea, toolbarArea;
 
     void selectEffect (int e);
     void setLane (int l);

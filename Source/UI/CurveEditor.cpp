@@ -60,7 +60,7 @@ void CurveEditor::commit()
 //==============================================================================
 juce::Rectangle<float> CurveEditor::plotArea() const
 {
-    return getLocalBounds().toFloat().reduced (14.0f, 12.0f).withTrimmedLeft (4.0f);
+    return getLocalBounds().toFloat().reduced (16.0f, 14.0f);
 }
 
 juce::Point<float> CurveEditor::toScreen (float x, float y) const
@@ -169,23 +169,25 @@ void CurveEditor::paint (juce::Graphics& g)
     const auto colour = juce::Colour (effectInfo (type()).colour);
     auto bounds = getLocalBounds().toFloat();
     g.setColour (col::panel);
-    g.fillRoundedRectangle (bounds, 8.0f);
+    g.fillRoundedRectangle (bounds, 6.0f);
 
     const auto a = plotArea();
+    g.setColour (col::display);
+    g.fillRoundedRectangle (a.expanded (4.0f), 4.0f);
 
     // Grille
     for (int i = 0; i <= grid; ++i)
     {
         const float x = a.getX() + a.getWidth() * (float) i / (float) grid;
         const bool major = (i * 4) % grid == 0;
-        g.setColour (major ? col::line.brighter (0.25f) : col::line);
+        g.setColour (major ? col::line.brighter (0.15f) : col::line.withAlpha (0.55f));
         g.drawVerticalLine ((int) x, a.getY(), a.getBottom());
     }
     for (int j = 0; j <= gridY; ++j)
     {
         const float y = a.getBottom() - a.getHeight() * (float) j / (float) gridY;
         const bool major = j == 0 || j == gridY || (j * 2) % gridY == 0;
-        g.setColour (major ? col::line.brighter (0.25f) : col::line.withAlpha (0.6f));
+        g.setColour (major ? col::line.brighter (0.15f) : col::line.withAlpha (0.45f));
         g.drawHorizontalLine ((int) y, a.getX(), a.getRight());
     }
 
@@ -237,10 +239,11 @@ void CurveEditor::paint (juce::Graphics& g)
         const auto& pt = editing.pts[(size_t) i];
         const auto c = toScreen (pt.x, pt.y);
         const bool hot = i == hoverPoint || i == dragPoint;
-        g.setColour (col::bg);
-        g.fillEllipse (juce::Rectangle<float> (hot ? 13.0f : 10.0f, hot ? 13.0f : 10.0f).withCentre (c));
+        const auto dot = juce::Rectangle<float> (hot ? 11.0f : 9.0f, hot ? 11.0f : 9.0f).withCentre (c);
+        g.setColour (hot ? colour : col::display);
+        g.fillEllipse (dot);
         g.setColour (hot ? juce::Colours::white : colour);
-        g.fillEllipse (juce::Rectangle<float> (hot ? 9.0f : 7.0f, hot ? 9.0f : 7.0f).withCentre (c));
+        g.drawEllipse (dot, 2.0f);
     }
 
     // Tête de lecture
@@ -250,9 +253,9 @@ void CurveEditor::paint (juce::Graphics& g)
         const float ph = m.phase.load();
         const float v = lane == kLaneMain ? m.main.load() : m.mix.load();
         const auto c = toScreen (ph, v);
-        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.setColour (col::accent2.withAlpha (0.45f));
         g.drawVerticalLine ((int) c.x, a.getY(), a.getBottom());
-        g.setColour (juce::Colours::white);
+        g.setColour (col::accent2);
         g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (c));
     }
 
@@ -288,11 +291,11 @@ void CurveEditor::paint (juce::Graphics& g)
     }
 
     // Légendes
-    g.setFont (juce::FontOptions (11.5f));
+    g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)).withExtraKerningFactor (0.06f));
     g.setColour (col::textDim);
-    g.drawText (topLabel(), a.withHeight (16.0f).translated (6.0f, 2.0f), juce::Justification::topLeft);
-    g.drawText (bottomLabel(), a.withTrimmedTop (a.getHeight() - 18.0f).translated (6.0f, -2.0f), juce::Justification::bottomLeft);
-    g.drawText ("Pattern " + juce::String (getPattern() + 1) + (lane == kLaneMix ? "  -  MIX" : ""),
+    g.drawText (upperText (topLabel()), a.withHeight (16.0f).translated (6.0f, 2.0f), juce::Justification::topLeft);
+    g.drawText (upperText (bottomLabel()), a.withTrimmedTop (a.getHeight() - 18.0f).translated (6.0f, -2.0f), juce::Justification::bottomLeft);
+    g.drawText ("PATTERN " + juce::String (getPattern() + 1) + (lane == kLaneMix ? "  -  MIX" : ""),
                 a.withHeight (16.0f).translated (-6.0f, 2.0f), juce::Justification::topRight);
 
     if (lane == kLaneMix && proc.slotValue (effect, "mixlane") < 0.5f)

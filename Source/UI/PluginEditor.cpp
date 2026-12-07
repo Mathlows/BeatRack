@@ -89,6 +89,12 @@ BeatRackEditor::BeatRackEditor (BeatRackProcessor& p)
     gSave.onClick = [this] { saveGlobalAs(); };
     fxPresetBtn.onClick = [this] { showEffectMenu(); };
     fxSaveBtn.onClick = [this] { saveEffectAs(); };
+    for (auto* b : { &gName, &fxPresetBtn })
+    {
+        b->getProperties().set ("keepCase", true);
+        b->setColour (juce::TextButton::buttonColourId, col::display);
+    }
+    for (auto* l : { &gridLabel, &gridYLabel }) l->setColour (juce::Label::textColourId, col::text);
     gName.setTooltip ("Preset du plugin entier (tous les effets, courbes et ordre de la chaîne)");
     fxPresetBtn.setTooltip (u8s ("Preset de l'effet affiché (réglages + 8 patterns)"));
     gSave.setTooltip (u8s ("Enregistrer tout le plugin comme preset"));
@@ -199,7 +205,7 @@ BeatRackEditor::BeatRackEditor (BeatRackProcessor& p)
     // En-tête
     outKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     outKnob.setTextBoxStyle (juce::Slider::TextBoxRight, false, 86, 18);
-    outKnob.setColour (juce::Slider::rotarySliderFillColourId, col::textDim);
+    outKnob.setColour (juce::Slider::rotarySliderFillColourId, col::accent);
     outKnob.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (outKnob);
     outAtt = std::make_unique<SliderAttachment> (proc.apvts, "out", outKnob);
@@ -245,7 +251,6 @@ void BeatRackEditor::selectEffect (int e)
     shownType = proc.getSlotType (effect);
     proc.uiSlot = effect;
     tabs.setSelected (effect);
-    lnf.accent = juce::Colour (effectInfo (type()).colour);
 
     mixLaneAtt.reset();
     mixLaneAtt = std::make_unique<ButtonAttachment> (proc.apvts, slotPid (effect, "mixlane"), mixLaneToggle);
@@ -272,8 +277,10 @@ void BeatRackEditor::addControl (const juce::String& paramId, const juce::String
     Control c;
     c.label = std::make_unique<juce::Label> (juce::String(), label);
     c.label->setJustificationType (juce::Justification::centred);
-    c.label->setFont (juce::FontOptions (12.0f));
+    c.label->setText (upperText (label), juce::dontSendNotification);
+    c.label->setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)).withExtraKerningFactor (0.08f));
     c.label->setColour (juce::Label::textColourId, col::textDim);
+    c.label->setMinimumHorizontalScale (0.7f);
     addAndMakeVisible (*c.label);
     auto* param = proc.apvts.getParameter (paramId);
     jassert (param != nullptr);
@@ -282,7 +289,7 @@ void BeatRackEditor::addControl (const juce::String& paramId, const juce::String
     {
         auto s = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
         s->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 16);
-        s->setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (effectInfo (type()).colour));
+        s->setColour (juce::Slider::rotarySliderFillColourId, col::accent);
         s->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         addAndMakeVisible (*s);
         c.sa = std::make_unique<SliderAttachment> (proc.apvts, paramId, *s);
@@ -422,7 +429,8 @@ void BeatRackEditor::refreshUpdateButton()
     const auto* r = Updater::lastResult();
     const bool avail = r != nullptr && r->isNewer;
     updateBtn.setButtonText (updateBusy ? u8s ("Patiente...") : avail ? u8s ("Mise à jour ") + r->version : u8s ("Mise à jour"));
-    updateBtn.setColour (juce::TextButton::buttonColourId, avail ? juce::Colour (0xff2f855a) : col::panel2);
+    updateBtn.setColour (juce::TextButton::buttonColourId, avail ? col::selected : col::panel2);
+    updateBtn.setColour (juce::TextButton::textColourOffId, avail ? col::accent : col::text);
     updateBtn.setEnabled (! updateBusy);
 }
 
@@ -628,124 +636,154 @@ void BeatRackEditor::showEffectMenu()
 void BeatRackEditor::paint (juce::Graphics& g)
 {
     g.fillAll (col::bg);
-    auto h = headerArea;
-    g.setColour (col::text);
-    g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
+
+    // Barre du haut
+    g.setColour (col::header);
+    g.fillRect (headerArea);
+    g.setColour (juce::Colours::black.withAlpha (0.5f));
+    g.drawHorizontalLine (headerArea.getBottom(), 0.0f, (float) getWidth());
+    auto h = headerArea.reduced (14, 0);
     auto titleArea = h.removeFromLeft (150);
-    g.drawText ("BEATRACK", titleArea, juce::Justification::centredLeft);
+    g.setColour (col::text);
+    g.setFont (juce::Font (juce::FontOptions (20.0f, juce::Font::bold)).withExtraKerningFactor (0.12f));
+    g.drawText ("BEATRACK", titleArea.withTrimmedBottom (12), juce::Justification::centredLeft);
     g.setColour (col::textDim);
-    g.setFont (juce::FontOptions (10.5f));
-    g.drawText ("v" + currentVersion(), titleArea.withTrimmedLeft (114).withTrimmedBottom (13), juce::Justification::bottomLeft);
+    g.setFont (juce::FontOptions (10.0f));
+    g.drawText ("v" + currentVersion(), titleArea.withTrimmedTop (33), juce::Justification::topLeft);
 
     if (proc.isLookaheadActive())
     {
-        g.setColour (juce::Colour (effectInfo (Reverse).colour));
-        g.setFont (juce::FontOptions (11.5f));
-        g.drawText ("Latence " + juce::String (kLookaheadSeconds, 1) + " s (Reverse sur place)",
-                    headerArea.withTrimmedRight (370).removeFromRight (220), juce::Justification::centredRight);
+        g.setColour (col::accent2);
+        g.setFont (juce::Font (juce::FontOptions (10.5f)).withExtraKerningFactor (0.05f));
+        g.drawText ("LATENCE " + juce::String (kLookaheadSeconds, 1) + " S",
+                    juce::Rectangle<int> (gSave.getRight() + 10, headerArea.getY(), outKnob.getX() - gSave.getRight() - 20, headerArea.getHeight()),
+                    juce::Justification::centredRight);
     }
 
-    // Effet affiché + description, juste au-dessus des contrôles
-    auto d = descArea;
-    g.setColour (juce::Colour (effectInfo (type()).colour));
-    g.setFont (juce::FontOptions (13.5f, juce::Font::bold));
-    g.drawText (proc.slotName (effect), d.removeFromLeft (90), juce::Justification::centredLeft);
-    g.setColour (col::textDim.withAlpha (0.7f));
-    g.setFont (juce::FontOptions (11.5f));
-    g.drawText ("Automation : slot " + juce::String (effect + 1), d.removeFromRight (130), juce::Justification::centredRight);
-    g.setColour (col::textDim);
-    g.setFont (juce::FontOptions (12.5f));
-    g.drawFittedText (u8s (description (type())), d, juce::Justification::centredLeft, 1);
-
+    // Panneaux
     g.setColour (col::panel);
-    g.fillRoundedRectangle (controlsArea.toFloat(), 8.0f);
+    g.fillRoundedRectangle (toolbarArea.toFloat(), 6.0f);
+    g.fillRoundedRectangle (controlsArea.toFloat(), 6.0f);
+
+    // En-tête de la section de réglages : nom de l'effet + description
+    {
+        juce::Path strip;
+        const auto sa = descArea.toFloat();
+        strip.addRoundedRectangle (sa.getX(), sa.getY(), sa.getWidth(), sa.getHeight(), 6.0f, 6.0f, true, true, false, false);
+        g.setColour (col::header);
+        g.fillPath (strip);
+        auto d = descArea.reduced (14, 0);
+        const auto fxCol = juce::Colour (effectInfo (type()).colour);
+        g.setColour (fxCol);
+        g.fillEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ (float) d.getX() + 4.5f, (float) d.getCentreY() }));
+        d.removeFromLeft (16);
+        g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)).withExtraKerningFactor (0.1f));
+        const auto name = upperText (proc.slotName (effect));
+        const int nameW = juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), name) + 16;
+        g.drawText (name, d.removeFromLeft (nameW), juce::Justification::centredLeft);
+        g.setColour (col::textDim);
+        g.setFont (juce::Font (juce::FontOptions (10.5f)).withExtraKerningFactor (0.05f));
+        g.drawText ("AUTOMATION : SLOT " + juce::String (effect + 1), d.removeFromRight (150), juce::Justification::centredRight);
+        g.setFont (juce::FontOptions (12.0f));
+        g.drawFittedText (u8s (description (type())), d, juce::Justification::centredLeft, 1);
+    }
+
+    // Pastilles de nom sous chaque réglage
+    for (auto& c : controls)
+        drawPill (g, c.label->getBounds().toFloat().reduced (2.0f, 0.0f));
 }
 
 void BeatRackEditor::resized()
 {
-    auto r = getLocalBounds().reduced (12, 8);
-    headerArea = r.removeFromTop (46);
+    auto full = getLocalBounds();
+    headerArea = full.removeFromTop (54);
     {
-        auto h = headerArea;
-        midiBtn.setBounds (h.removeFromRight (90).withSizeKeepingCentre (90, 28));
+        auto h = headerArea.reduced (14, 0);
+        midiBtn.setBounds (h.removeFromRight (92).withSizeKeepingCentre (92, 28));
         h.removeFromRight (6);
-        updateBtn.setBounds (h.removeFromRight (114).withSizeKeepingCentre (114, 28));
-        h.removeFromRight (10);
-        outKnob.setBounds (h.removeFromRight (140).withSizeKeepingCentre (140, 40));
+        updateBtn.setBounds (h.removeFromRight (124).withSizeKeepingCentre (124, 28));
+        h.removeFromRight (12);
+        outKnob.setBounds (h.removeFromRight (140).withSizeKeepingCentre (140, 44));
         h.removeFromLeft (150);
         gPrev.setBounds (h.removeFromLeft (28).withSizeKeepingCentre (28, 28));
-        h.removeFromLeft (3);
-        gName.setBounds (h.removeFromLeft (250).withSizeKeepingCentre (250, 28));
-        h.removeFromLeft (3);
+        h.removeFromLeft (4);
+        gName.setBounds (h.removeFromLeft (270).withSizeKeepingCentre (270, 28));
+        h.removeFromLeft (4);
         gNext.setBounds (h.removeFromLeft (28).withSizeKeepingCentre (28, 28));
         h.removeFromLeft (6);
         gSave.setBounds (h.removeFromLeft (56).withSizeKeepingCentre (56, 28));
     }
-    tabs.setBounds (r.removeFromTop (42));
+    auto r = full.reduced (12, 8);
+    tabs.setBounds (r.removeFromTop (40));
     r.removeFromTop (6);
 
-    auto row1 = r.removeFromTop (30);
-    laneMain.setBounds (row1.removeFromLeft (70));
-    row1.removeFromLeft (2);
-    laneMix.setBounds (row1.removeFromLeft (60));
-    row1.removeFromLeft (8);
-    mixLaneToggle.setBounds (row1.removeFromLeft (84));
-    row1.removeFromLeft (20);
-    for (auto& b : patternBtns) { b.setBounds (row1.removeFromLeft (34)); row1.removeFromLeft (3); }
+    toolbarArea = r.removeFromTop (76);
+    auto tb = toolbarArea.reduced (8, 8);
+    auto row1 = tb.removeFromTop (27);
+    tb.removeFromTop (6);
+    auto row2 = tb.removeFromTop (27);
+
+    laneMain.setBounds (row1.removeFromLeft (66));
+    row1.removeFromLeft (3);
+    laneMix.setBounds (row1.removeFromLeft (58));
+    row1.removeFromLeft (3);
+    mixLaneToggle.setBounds (row1.removeFromLeft (92));
+    row1.removeFromLeft (16);
+    for (auto& b : patternBtns) { b.setBounds (row1.removeFromLeft (30)); row1.removeFromLeft (3); }
     row1.removeFromLeft (10);
     copyBtn.setBounds (row1.removeFromLeft (56));
     row1.removeFromLeft (3);
     pasteBtn.setBounds (row1.removeFromLeft (56));
-    row1.removeFromLeft (18);
-    fxPresetBtn.setBounds (row1.removeFromLeft (juce::jmin (230, juce::jmax (120, row1.getWidth() - 200))));
-    row1.removeFromLeft (3);
-    fxSaveBtn.setBounds (row1.removeFromLeft (52));
+    row1.removeFromLeft (14);
     clearBtn.setBounds (row1.removeFromRight (60));
     row1.removeFromRight (3);
     undoBtn.setBounds (row1.removeFromRight (60));
-    r.removeFromTop (5);
+    row1.removeFromRight (14);
+    fxSaveBtn.setBounds (row1.removeFromRight (54));
+    row1.removeFromRight (3);
+    fxPresetBtn.setBounds (row1);
 
-    auto row2 = r.removeFromTop (30);
-    for (auto& b : toolBtns) { b.setBounds (row2.removeFromLeft (74)); row2.removeFromLeft (3); }
-    row2.removeFromLeft (14);
-    gridMinus.setBounds (row2.removeFromLeft (26));
+    for (auto& b : toolBtns) { b.setBounds (row2.removeFromLeft (72)); row2.removeFromLeft (3); }
+    row2.removeFromLeft (12);
+    gridMinus.setBounds (row2.removeFromLeft (24));
     gridLabel.setBounds (row2.removeFromLeft (44));
-    gridPlus.setBounds (row2.removeFromLeft (26));
+    gridPlus.setBounds (row2.removeFromLeft (24));
     row2.removeFromLeft (6);
-    gridYMinus.setBounds (row2.removeFromLeft (26));
+    gridYMinus.setBounds (row2.removeFromLeft (24));
     gridYLabel.setBounds (row2.removeFromLeft (44));
-    gridYPlus.setBounds (row2.removeFromLeft (26));
-    row2.removeFromLeft (6);
+    gridYPlus.setBounds (row2.removeFromLeft (24));
+    row2.removeFromLeft (10);
     snapBtn.setBounds (row2.removeFromLeft (60));
-    row2.removeFromLeft (4);
+    row2.removeFromLeft (3);
     scopeBtn.setBounds (row2.removeFromLeft (64));
-    shapesBtn.setBounds (row2.removeFromRight (90));
+    shapesBtn.setBounds (row2.removeFromRight (86));
     row2.removeFromRight (12);
-    shiftR.setBounds (row2.removeFromRight (30));
+    shiftR.setBounds (row2.removeFromRight (28));
     row2.removeFromRight (3);
-    shiftL.setBounds (row2.removeFromRight (30));
+    shiftL.setBounds (row2.removeFromRight (28));
     row2.removeFromRight (3);
-    flipVBtn.setBounds (row2.removeFromRight (78));
+    flipVBtn.setBounds (row2.removeFromRight (80));
     row2.removeFromRight (3);
-    flipHBtn.setBounds (row2.removeFromRight (84));
-    r.removeFromTop (6);
+    flipHBtn.setBounds (row2.removeFromRight (90));
+    r.removeFromTop (8);
 
-    controlsArea = r.removeFromBottom (128);
-    descArea = r.removeFromBottom (24).reduced (4, 0);
-    r.removeFromBottom (4);
+    controlsArea = r.removeFromBottom (158);
+    descArea = controlsArea.withHeight (28);
+    r.removeFromBottom (8);
     curve.setBounds (r);
 
-    auto c = controlsArea.reduced (12, 10);
+    auto c = controlsArea.withTrimmedTop (28).reduced (12, 10);
     for (auto& ctl : controls)
     {
-        const int w = ctl.wide ? 104 : 84;
+        const bool toggle = dynamic_cast<juce::ToggleButton*> (ctl.comp.get()) != nullptr;
+        const int w = ctl.wide ? 100 : toggle ? 92 : 80;
         auto cell = c.removeFromLeft (w);
-        c.removeFromLeft (8);
-        ctl.label->setBounds (cell.removeFromTop (18));
-        if (ctl.wide)
-            ctl.comp->setBounds (cell.withSizeKeepingCentre (w, 28).translated (0, -14));
-        else if (dynamic_cast<juce::ToggleButton*> (ctl.comp.get()) != nullptr)
-            ctl.comp->setBounds (cell.withSizeKeepingCentre (w - 8, 28).translated (0, -14));
+        c.removeFromLeft (10);
+        ctl.label->setBounds (cell.removeFromBottom (18));
+        cell.removeFromBottom (4);
+        const int knobCentreY = cell.getY() + (cell.getHeight() - 18) / 2;
+        if (ctl.wide || toggle)
+            ctl.comp->setBounds (juce::Rectangle<int> (cell.getX() + 2, knobCentreY - 13, w - 4, 26));
         else
             ctl.comp->setBounds (cell);
     }

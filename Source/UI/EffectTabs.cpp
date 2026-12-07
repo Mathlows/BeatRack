@@ -74,7 +74,7 @@ void EffectTabs::paint (juce::Graphics& g)
         if (dragging && pos == dragFrom) { g.setColour (col::panel.withAlpha (0.4f)); g.fillRoundedRectangle (r, 6.0f); continue; }
 
         const bool sel = s == selected;
-        g.setColour (sel ? col::panel2.brighter (0.05f) : col::panel);
+        g.setColour (sel ? col::panel2 : col::panel);
         g.fillRoundedRectangle (r, 6.0f);
         if (sel)
         {
@@ -87,8 +87,16 @@ void EffectTabs::paint (juce::Graphics& g)
         const bool on = isOn (s);
         const bool active = proc.meters[(size_t) s].active.load();
         auto led = ledRect (pos);
-        g.setColour (on ? colour.withAlpha (active ? 1.0f : 0.75f) : col::line);
-        g.fillEllipse (led);
+        if (on)
+        {
+            g.setColour (colour.withAlpha (active ? 1.0f : 0.8f));
+            g.fillEllipse (led);
+        }
+        else
+        {
+            g.setColour (col::textDim.withAlpha (0.6f));
+            g.drawEllipse (led.reduced (0.75f), 1.5f);
+        }
         if (on && active)
         {
             g.setColour (colour.withAlpha (0.3f));
@@ -121,7 +129,7 @@ void EffectTabs::paint (juce::Graphics& g)
         auto p = plusRect();
         g.setColour (hoverPos == -2 ? col::panel2.brighter (0.1f) : col::panel);
         g.fillRoundedRectangle (p, 6.0f);
-        g.setColour (col::text);
+        g.setColour (col::accent);
         const auto c = p.getCentre();
         g.fillRect (juce::Rectangle<float> (14.0f, 2.0f).withCentre (c));
         g.fillRect (juce::Rectangle<float> (2.0f, 14.0f).withCentre (c));
