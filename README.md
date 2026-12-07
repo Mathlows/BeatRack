@@ -138,7 +138,7 @@ l'ouverture du plugin : le bouton passe au vert et affiche le numéro quand une 
   Ferme et rouvre Ableton ensuite. Les projets et presets ne sont pas touchés.
 - Sur Windows, si le plugin est dans `Program Files`, Windows demande l'autorisation administrateur.
 - Si l'installation automatique n'est pas possible, le zip est mis dans **Téléchargements** pour une copie à la main.
-- La version installée est écrite à côté du titre (ex. *v0.6.0*).
+- La version installée est écrite à côté du titre (ex. *v0.6.1*).
 
 Publier une nouvelle version (pour le développeur) : changer `VERSION` dans `CMakeLists.txt`, puis
 `git tag v0.6.1 && git push origin v0.6.1`. La CI construit et publie la release avec les zips Windows et macOS.
