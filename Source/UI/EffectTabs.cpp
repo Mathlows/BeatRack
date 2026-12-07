@@ -166,7 +166,8 @@ void EffectTabs::showAddMenu()
     if ((int) proc.visibleSlots().size() >= kNumSlots) return;
     juce::PopupMenu m;
     m.addSectionHeader ("Ajouter un effet");
-    for (auto it = juce::PopupMenu::MenuItemIterator (effectTypeMenu (1)); it.next();)
+    const auto types = effectTypeMenu (1); // l'itérateur garde une référence : le menu doit vivre
+    for (juce::PopupMenu::MenuItemIterator it (types); it.next();)
         m.addItem (it.getItem());
     juce::Component::SafePointer<EffectTabs> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withTargetScreenArea (localAreaToGlobal (plusRect().toNearestInt())),

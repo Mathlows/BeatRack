@@ -839,8 +839,33 @@ static void hostTest (const juce::String& path, const juce::File& outDir)
     inst->setPlayHead (nullptr);
 }
 
+// Ouvre l'éditeur dans une vraie fenêtre (pour piloter la souris depuis l'extérieur, ex. xdotool)
+static void interactive (int seconds)
+{
+    BeatRackProcessor p;
+    p.prepareToPlay (48000.0, 512);
+    juce::DocumentWindow w ("BeatRack", juce::Colours::black, 0, true);
+    w.setUsingNativeTitleBar (false);
+    w.setTitleBarHeight (0);
+    w.setContentNonOwned (p.createEditor(), true);
+    w.setTopLeftPosition (0, 0);
+    w.setVisible (true);
+    juce::Timer::callAfterDelay (seconds * 1000, [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+    juce::MessageManager::getInstance()->runDispatchLoop();
+    std::cout << "visible slots:";
+    for (int s : p.visibleSlots()) std::cout << " " << p.slotName (s);
+    std::cout << "\n";
+    delete w.getContentComponent();
+}
+
 int main (int argc, char** argv)
 {
+    if (argc > 2 && juce::String (argv[1]) == "--interactive")
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        interactive (juce::String (argv[2]).getIntValue());
+        return 0;
+    }
     juce::ScopedJuceInitialiser_GUI gui;
     juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile ("test-output");
     if (argc > 1) outDir = juce::File (juce::String (argv[1]));
